@@ -52,6 +52,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "prebench": "npm run build",
     "bench": "node --expose-gc bench/bench.mjs",
     "prepublishOnly": "npm run build"
   },

@@ -104,7 +104,7 @@ With transparency on, each frame is written full-size with `Disposal.RestoreBack
 
 ## Benchmarks
 
-Node 22, Linux x64, against `gifuct-js@2.1.2`, `omggif@1.0.10` and `gifenc@1.0.3`. Median of 15 runs. Reproduce with `npm run build && npm run bench`.
+Node 22, Linux x64, against `gifuct-js@2.1.2`, `omggif@1.0.10` and `gifenc@1.0.3`. Median of 15 runs. Reproduce with `npm run bench`.
 
 **Decode**, 500x500, 20 frames:
 
