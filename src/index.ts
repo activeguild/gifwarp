@@ -1,9 +1,9 @@
 /**
- * gifcodec — a zero-dependency GIF encoder and decoder.
+ * gifwarp — a zero-dependency GIF encoder and decoder.
  *
  * Decoding:
  * ```ts
- * import { decodeFrames, composeFrames, readGifInfo } from "gifcodec";
+ * import { decodeFrames, composeFrames, readGifInfo } from "gifwarp";
  *
  * const frames = decodeFrames(bytes);           // raw frames, RGBA patches
  * const screens = composeFrames(bytes);         // full-canvas RGBA per frame
@@ -12,7 +12,7 @@
  *
  * Encoding:
  * ```ts
- * import { encodeGif } from "gifcodec";
+ * import { encodeGif } from "gifwarp";
  *
  * const gif = encodeGif({ width, height, frames: [{ data: rgba, delay: 40 }] });
  * ```

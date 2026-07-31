@@ -248,10 +248,10 @@ describe("encodeGif", () => {
   it("writes the requested loop count and comment", () => {
     const { rgba } = flatFrame(8, 8, 4);
     const parsed = parseGif(
-      encodeGif({ width: 8, height: 8, loop: 3, comment: "made by gifcodec", frames: [{ data: rgba }] }),
+      encodeGif({ width: 8, height: 8, loop: 3, comment: "made by gifwarp", frames: [{ data: rgba }] }),
     );
     expect(parsed.loopCount).toBe(3);
-    expect(parsed.comments).toEqual(["made by gifcodec"]);
+    expect(parsed.comments).toEqual(["made by gifwarp"]);
   });
 
   it("omits the loop block for a negative loop count", () => {

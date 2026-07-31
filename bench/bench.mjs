@@ -1,5 +1,5 @@
 /**
- * Compares gifcodec against the libraries people actually reach for today:
+ * Compares gifwarp against the libraries people actually reach for today:
  * gifuct-js for decoding and gifenc for encoding.
  *
  *   npm run build && npm run bench
@@ -156,9 +156,9 @@ function benchmarkDecode(name, bytes) {
       decompressFrames(parseGIF(buffer), true),
     ),
     time("omggif     decodeAndBlitFrameRGBA ", iterations, () => omggifCompose(bytes)),
-    time("gifcodec   composeFrames          ", iterations, () => composeFrames(bytes)),
-    time("gifcodec   decodeFrames(rgba)     ", iterations, () => decodeFrames(bytes)),
-    time("gifcodec   decodeFrames(indices)  ", iterations, () =>
+    time("gifwarp    composeFrames          ", iterations, () => composeFrames(bytes)),
+    time("gifwarp    decodeFrames(rgba)     ", iterations, () => decodeFrames(bytes)),
+    time("gifwarp    decodeFrames(indices)  ", iterations, () =>
       decodeFrames(bytes, { rgba: false }),
     ),
   ]);
@@ -186,7 +186,7 @@ function benchmarkDecode(name, bytes) {
     time("gifuct-js  first frame            ", iterations, () =>
       decompressFrames(parseGIF(buffer), true).at(0),
     ),
-    time("gifcodec   first frame (lazy)     ", iterations * 4, () =>
+    time("gifwarp    first frame (lazy)     ", iterations * 4, () =>
       decodeFrameIterator(bytes).next(),
     ),
   ]);
@@ -196,7 +196,7 @@ function benchmarkDecode(name, bytes) {
   if (ourBytes !== null && theirBytes !== null) {
     const mb = (value) => `${(value / 1024 / 1024).toFixed(1)} MB`;
     console.log(
-      `  heap retained: gifuct-js ${mb(theirBytes)}, gifcodec ${mb(ourBytes)}` +
+      `  heap retained: gifuct-js ${mb(theirBytes)}, gifwarp ${mb(ourBytes)}` +
         `  ${(theirBytes / ourBytes).toFixed(2)}x less`,
     );
   } else {
@@ -213,11 +213,11 @@ function benchmarkEncode(name, width, height, frames) {
     time("gifenc     palette reused         ", 3, () =>
       buildWithGifenc(width, height, frames, { sharedPalette: true }),
     ),
-    time("gifcodec   encodeGif              ", 3, () => encodeGif({ width, height, frames: inputs })),
-    time("gifcodec   encodeGif(global)      ", 3, () =>
+    time("gifwarp    encodeGif              ", 3, () => encodeGif({ width, height, frames: inputs })),
+    time("gifwarp    encodeGif(global)      ", 3, () =>
       encodeGif({ width, height, palette: "global", frames: inputs }),
     ),
-    time("gifcodec   encodeGif(no optimize) ", 3, () =>
+    time("gifwarp    encodeGif(no optimize) ", 3, () =>
       encodeGif({ width, height, optimize: false, frames: inputs }),
     ),
   ];
@@ -228,10 +228,10 @@ function benchmarkEncode(name, width, height, frames) {
   const variants = [
     ["gifenc   quantize per frame ", buildWithGifenc(width, height, frames)],
     ["gifenc   palette reused     ", buildWithGifenc(width, height, frames, { sharedPalette: true })],
-    ["gifcodec local              ", encodeGif({ width, height, frames: inputs })],
-    ["gifcodec global             ", encodeGif({ width, height, palette: "global", frames: inputs })],
+    ["gifwarp  local              ", encodeGif({ width, height, frames: inputs })],
+    ["gifwarp  global             ", encodeGif({ width, height, palette: "global", frames: inputs })],
     [
-      "gifcodec local + FS dither  ",
+      "gifwarp  local + FS dither  ",
       encodeGif({ width, height, dither: "floyd-steinberg", frames: inputs }),
     ],
   ];
