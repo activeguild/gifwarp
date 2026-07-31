@@ -1,0 +1,215 @@
+/**
+ * Compares gifcodec against the libraries people actually reach for today:
+ * gifuct-js for decoding and gifenc for encoding.
+ *
+ *   npm run build && npm run bench
+ *
+ * Drop your own .gif files into bench/fixtures/ to benchmark them too.
+ */
+import { readdirSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import gifencModule from "gifenc";
+import { decompressFrames, parseGIF } from "gifuct-js";
+import {
+  GifCompositor,
+  composeFrames,
+  decodeFrameIterator,
+  decodeFrames,
+  encodeGif,
+  parseGif,
+} from "../dist/index.js";
+
+// gifenc ships CJS and ESM builds whose default export nests differently.
+const gifenc = gifencModule.GIFEncoder ? gifencModule : gifencModule.default;
+const here = dirname(fileURLToPath(import.meta.url));
+
+function time(label, iterations, fn) {
+  fn(); // Warm up the JIT before measuring.
+  const start = process.hrtime.bigint();
+  for (let i = 0; i < iterations; i++) fn();
+  const ms = Number(process.hrtime.bigint() - start) / 1e6 / iterations;
+  return { label, ms };
+}
+
+function report(rows) {
+  const width = Math.max(...rows.map((row) => row.label.length));
+  const baseline = rows[0].ms;
+  for (const row of rows) {
+    const speedup = baseline / row.ms;
+    const suffix = row === rows[0] ? "" : `  ${speedup.toFixed(2)}x`;
+    console.log(`  ${row.label.padEnd(width)}  ${row.ms.toFixed(2).padStart(8)} ms${suffix}`);
+  }
+}
+
+function smoothFrame(width, height, phase) {
+  const rgba = new Uint8ClampedArray(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const p = (y * width + x) * 4;
+      rgba[p] = 128 + 127 * Math.sin((x / width) * 6 + phase * 0.3);
+      rgba[p + 1] = 128 + 127 * Math.sin((y / height) * 6 + phase * 0.2);
+      rgba[p + 2] = 128 + 127 * Math.sin(((x + y) / (width + height)) * 8 + phase * 0.4);
+      rgba[p + 3] = 255;
+    }
+  }
+  return rgba;
+}
+
+function noisyFrame(width, height, phase) {
+  const rgba = new Uint8ClampedArray(width * height * 4);
+  let state = (phase + 1) * 2654435761;
+  for (let i = 0; i < width * height; i++) {
+    state = (state * 1664525 + 1013904223) >>> 0;
+    rgba[i * 4] = state & 0xff;
+    rgba[i * 4 + 1] = (state >>> 8) & 0xff;
+    rgba[i * 4 + 2] = (state >>> 16) & 0xff;
+    rgba[i * 4 + 3] = 255;
+  }
+  return rgba;
+}
+
+function buildWithGifenc(width, height, frames, { sharedPalette = false } = {}) {
+  const encoder = gifenc.GIFEncoder();
+  // Quantizing once and reusing the palette is the idiomatic gifenc pattern and
+  // much faster than per-frame quantization, so both are measured.
+  const shared = sharedPalette ? gifenc.quantize(frames[0], 256) : null;
+  for (const frame of frames) {
+    const palette = shared ?? gifenc.quantize(frame, 256);
+    const indices = gifenc.applyPalette(frame, palette);
+    encoder.writeFrame(indices, width, height, { palette, delay: 40 });
+  }
+  encoder.finish();
+  return encoder.bytes();
+}
+
+// Typed array payloads live outside the JS heap, so counting heapUsed alone
+// would flatter us and undercount nothing on the array-of-arrays side.
+const sink = [];
+
+function usedBytes() {
+  const usage = process.memoryUsage();
+  return usage.heapUsed + usage.arrayBuffers;
+}
+
+/** Memory actually retained by a decode, measured only when gc is exposed. */
+function measureRetained(fn) {
+  if (typeof global.gc !== "function") return null;
+  sink.length = 0;
+  global.gc();
+  const before = usedBytes();
+  sink.push(fn());
+  global.gc();
+  const retained = usedBytes() - before;
+  sink.length = 0;
+  return retained;
+}
+
+function benchmarkDecode(name, bytes) {
+  const info = parseGif(bytes);
+  console.log(
+    `\n${name} — ${info.width}x${info.height}, ${info.frames.length} frames, ${(bytes.length / 1024).toFixed(0)} KB`,
+  );
+
+  const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+  const iterations = bytes.length > 2_000_000 ? 3 : 10;
+
+  report([
+    time("gifuct-js  decompressFrames(patch)", iterations, () =>
+      decompressFrames(parseGIF(buffer), true),
+    ),
+    time("gifcodec   decodeFrames(rgba)     ", iterations, () => decodeFrames(bytes)),
+    time("gifcodec   decodeFrames(indices)  ", iterations, () =>
+      decodeFrames(bytes, { rgba: false }),
+    ),
+    time("gifcodec   composeFrames          ", iterations, () => composeFrames(bytes)),
+  ]);
+
+  // Time to first frame is what a viewer actually waits for.
+  report([
+    time("gifuct-js  first frame            ", iterations, () =>
+      decompressFrames(parseGIF(buffer), true).at(0),
+    ),
+    time("gifcodec   first frame (lazy)     ", iterations, () =>
+      decodeFrameIterator(bytes).next(),
+    ),
+  ]);
+
+  const ourBytes = measureRetained(() => decodeFrames(bytes));
+  const theirBytes = measureRetained(() => decompressFrames(parseGIF(buffer), true));
+  if (ourBytes !== null && theirBytes !== null) {
+    const mb = (value) => `${(value / 1024 / 1024).toFixed(1)} MB`;
+    console.log(
+      `  heap retained: gifuct-js ${mb(theirBytes)}, gifcodec ${mb(ourBytes)}` +
+        `  ${(theirBytes / ourBytes).toFixed(2)}x less`,
+    );
+  } else {
+    console.log("  heap retained: run with --expose-gc to measure");
+  }
+}
+
+function benchmarkEncode(name, width, height, frames) {
+  console.log(`\n${name} — ${width}x${height}, ${frames.length} frames`);
+  const inputs = frames.map((data) => ({ data, delay: 40 }));
+
+  const rows = [
+    time("gifenc     quantize per frame     ", 3, () => buildWithGifenc(width, height, frames)),
+    time("gifenc     palette reused         ", 3, () =>
+      buildWithGifenc(width, height, frames, { sharedPalette: true }),
+    ),
+    time("gifcodec   encodeGif              ", 3, () => encodeGif({ width, height, frames: inputs })),
+    time("gifcodec   encodeGif(global)      ", 3, () =>
+      encodeGif({ width, height, palette: "global", frames: inputs }),
+    ),
+    time("gifcodec   encodeGif(no optimize) ", 3, () =>
+      encodeGif({ width, height, optimize: false, frames: inputs }),
+    ),
+  ];
+  report(rows);
+
+  const sizes = [
+    ["gifenc", buildWithGifenc(width, height, frames).length],
+    ["gifcodec", encodeGif({ width, height, frames: inputs }).length],
+    ["gifcodec global", encodeGif({ width, height, palette: "global", frames: inputs }).length],
+  ];
+  console.log(
+    `  output size: ${sizes.map(([label, size]) => `${label} ${(size / 1024).toFixed(0)} KB`).join(", ")}`,
+  );
+}
+
+// Fixtures come from gifenc where it is quick, and from our own encoder for
+// the noisy case, where a third-party quantizer would take minutes to build
+// input we are not measuring anyway.
+const smooth = Array.from({ length: 20 }, (_, i) => smoothFrame(500, 500, i));
+const noisy = Array.from({ length: 15 }, (_, i) => noisyFrame(400, 300, i));
+
+benchmarkDecode("smooth 500x500", buildWithGifenc(500, 500, smooth));
+benchmarkDecode(
+  "noisy 400x300 (worst case for LZW)",
+  encodeGif({
+    width: 400,
+    height: 300,
+    optimize: false,
+    frames: noisy.map((data) => ({ data, delay: 40 })),
+  }),
+);
+
+benchmarkEncode(
+  "smooth 320x240",
+  320,
+  240,
+  [0, 1, 2, 3, 4, 5, 6, 7].map((i) => smoothFrame(320, 240, i)),
+);
+
+let fixtures = [];
+try {
+  fixtures = readdirSync(join(here, "fixtures")).filter((file) => file.endsWith(".gif"));
+} catch {
+  // No fixtures directory: synthetic benchmarks only.
+}
+for (const file of fixtures) {
+  benchmarkDecode(file, new Uint8Array(readFileSync(join(here, "fixtures", file))));
+}
+
+// Keep the compositor referenced so tree shaking never removes the import.
+void GifCompositor;

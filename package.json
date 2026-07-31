@@ -1,0 +1,70 @@
+{
+  "name": "gifcodec",
+  "version": "0.1.0",
+  "description": "The fastest zero-dependency GIF encoder and decoder for JavaScript. Typed-array fast paths, lazy frame decoding, and full canvas composition.",
+  "keywords": [
+    "gif",
+    "codec",
+    "decoder",
+    "encoder",
+    "decode",
+    "encode",
+    "lzw",
+    "animation",
+    "image",
+    "quantize",
+    "dither",
+    "typescript"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/activeguild/gifcodec.git"
+  },
+  "bugs": {
+    "url": "https://github.com/activeguild/gifcodec/issues"
+  },
+  "homepage": "https://github.com/activeguild/gifcodec#readme",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "bench": "node --expose-gc bench/bench.mjs",
+    "prepublishOnly": "npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "gifenc": "^1.0.3",
+    "gifuct-js": "^2.1.2",
+    "tsup": "^8.3.5",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  }
+}

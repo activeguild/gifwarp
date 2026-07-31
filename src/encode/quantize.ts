@@ -1,0 +1,282 @@
+// Colors are bucketed at 5 bits per channel, which is the resolution the human
+// eye stops caring about for palette selection and keeps the histogram at a
+// cache-friendly 32K entries.
+const BITS = 5;
+const SIDE = 1 << BITS; // 32
+const BINS = SIDE * SIDE * SIDE; // 32768
+
+let histCount: Uint32Array | null = null;
+let histSum: Float64Array | null = null;
+
+function histograms(): [Uint32Array, Float64Array] {
+  if (!histCount) histCount = new Uint32Array(BINS);
+  else histCount.fill(0);
+  if (!histSum) histSum = new Float64Array(BINS * 3);
+  else histSum.fill(0);
+  return [histCount, histSum];
+}
+
+interface Box {
+  start: number;
+  end: number;
+  count: number;
+  rMin: number;
+  rMax: number;
+  gMin: number;
+  gMax: number;
+  bMin: number;
+  bMax: number;
+}
+
+function measure(bins: Int32Array, counts: Uint32Array, start: number, end: number): Box {
+  let count = 0;
+  let rMin = 255;
+  let rMax = 0;
+  let gMin = 255;
+  let gMax = 0;
+  let bMin = 255;
+  let bMax = 0;
+
+  for (let i = start; i < end; i++) {
+    const bin = bins[i];
+    count += counts[bin];
+    const r = (bin >> (BITS * 2)) & (SIDE - 1);
+    const g = (bin >> BITS) & (SIDE - 1);
+    const b = bin & (SIDE - 1);
+    if (r < rMin) rMin = r;
+    if (r > rMax) rMax = r;
+    if (g < gMin) gMin = g;
+    if (g > gMax) gMax = g;
+    if (b < bMin) bMin = b;
+    if (b > bMax) bMax = b;
+  }
+  return { start, end, count, rMin, rMax, gMin, gMax, bMin, bMax };
+}
+
+/**
+ * Collects the exact colors of an image that has few enough of them to fit in
+ * the palette, or gives up as soon as it finds one too many.
+ *
+ * Worth the extra pass: it makes "an image with at most `maxColors` colors
+ * encodes losslessly" a guarantee, which the 5-bit histogram below cannot make
+ * because distinct colors can share a bin. On a photograph it bails out within
+ * the first few hundred pixels.
+ */
+function exactPalette(
+  rgba: Uint8Array | Uint8ClampedArray,
+  maxColors: number,
+  alphaThreshold: number,
+): Uint8Array | null {
+  const seen = new Map<number, number>();
+  const pixelCount = (rgba.length / 4) | 0;
+
+  for (let i = 0, p = 0; i < pixelCount; i++, p += 4) {
+    if (rgba[p + 3] < alphaThreshold) continue;
+    const key = (rgba[p] << 16) | (rgba[p + 1] << 8) | rgba[p + 2];
+    if (seen.has(key)) continue;
+    if (seen.size === maxColors) return null;
+    seen.set(key, seen.size);
+  }
+  if (seen.size === 0) return null;
+
+  const palette = new Uint8Array(seen.size * 3);
+  for (const [key, index] of seen) {
+    palette[index * 3] = (key >> 16) & 0xff;
+    palette[index * 3 + 1] = (key >> 8) & 0xff;
+    palette[index * 3 + 2] = key & 0xff;
+  }
+  return palette;
+}
+
+/**
+ * Chooses up to `maxColors` representative colors with median cut.
+ *
+ * Pixels whose alpha is below `alphaThreshold` are ignored, so a mostly
+ * transparent frame still spends its whole palette on visible color.
+ *
+ * @param rgba Source pixels, 4 bytes each.
+ * @param maxColors Palette size to aim for, 1 to 256.
+ * @param alphaThreshold Alpha below this counts as fully transparent.
+ * @returns Packed RGB triplets; may be shorter than `maxColors` for flat images.
+ */
+export function quantize(
+  rgba: Uint8Array | Uint8ClampedArray,
+  maxColors: number,
+  alphaThreshold = 128,
+): Uint8Array {
+  const target = Math.max(1, Math.min(256, maxColors));
+  const exact = exactPalette(rgba, target, alphaThreshold);
+  if (exact) return exact;
+
+  const [counts, sums] = histograms();
+  const pixelCount = (rgba.length / 4) | 0;
+
+  for (let i = 0, p = 0; i < pixelCount; i++, p += 4) {
+    if (rgba[p + 3] < alphaThreshold) continue;
+    const r = rgba[p];
+    const g = rgba[p + 1];
+    const b = rgba[p + 2];
+    const bin = ((r >> 3) << (BITS * 2)) | ((g >> 3) << BITS) | (b >> 3);
+    counts[bin]++;
+    const s = bin * 3;
+    sums[s] += r;
+    sums[s + 1] += g;
+    sums[s + 2] += b;
+  }
+
+  let used = 0;
+  for (let bin = 0; bin < BINS; bin++) if (counts[bin] !== 0) used++;
+  if (used === 0) return new Uint8Array(3); // Fully transparent frame: one black entry.
+
+  const bins = new Int32Array(used);
+  for (let bin = 0, i = 0; bin < BINS; bin++) if (counts[bin] !== 0) bins[i++] = bin;
+
+  const boxes: Box[] = [measure(bins, counts, 0, used)];
+
+  while (boxes.length < target) {
+    // Split whichever box covers the most pixels across the widest color range;
+    // pixel count alone over-serves large flat areas, range alone over-serves
+    // stray outliers.
+    let bestIndex = -1;
+    let bestScore = 0;
+    for (let i = 0; i < boxes.length; i++) {
+      const box = boxes[i];
+      if (box.end - box.start < 2) continue;
+      const range = Math.max(box.rMax - box.rMin, box.gMax - box.gMin, box.bMax - box.bMin);
+      const score = box.count * (range + 1);
+      if (score > bestScore) {
+        bestScore = score;
+        bestIndex = i;
+      }
+    }
+    if (bestIndex === -1) break;
+
+    const box = boxes[bestIndex];
+    const rRange = box.rMax - box.rMin;
+    const gRange = box.gMax - box.gMin;
+    const bRange = box.bMax - box.bMin;
+    const shift = rRange >= gRange && rRange >= bRange ? BITS * 2 : gRange >= bRange ? BITS : 0;
+
+    const slice = Array.from(bins.subarray(box.start, box.end));
+    slice.sort((a, b) => ((a >> shift) & (SIDE - 1)) - ((b >> shift) & (SIDE - 1)));
+    bins.set(slice, box.start);
+
+    // Cut where half the box's pixels lie, not half its colors.
+    const half = box.count / 2;
+    let running = 0;
+    let cut = box.start;
+    for (let i = box.start; i < box.end - 1; i++) {
+      running += counts[bins[i]];
+      cut = i + 1;
+      if (running >= half) break;
+    }
+
+    boxes[bestIndex] = measure(bins, counts, box.start, cut);
+    boxes.push(measure(bins, counts, cut, box.end));
+  }
+
+  const palette = new Uint8Array(boxes.length * 3);
+  for (let i = 0; i < boxes.length; i++) {
+    const box = boxes[i];
+    let count = 0;
+    let r = 0;
+    let g = 0;
+    let b = 0;
+    for (let j = box.start; j < box.end; j++) {
+      const bin = bins[j];
+      const n = counts[bin];
+      count += n;
+      r += sums[bin * 3];
+      g += sums[bin * 3 + 1];
+      b += sums[bin * 3 + 2];
+    }
+    if (count === 0) continue;
+    palette[i * 3] = Math.round(r / count);
+    palette[i * 3 + 1] = Math.round(g / count);
+    palette[i * 3 + 2] = Math.round(b / count);
+  }
+  return palette;
+}
+
+/**
+ * Maps arbitrary colors onto a fixed palette, memoizing what it has already
+ * resolved so a full frame costs far fewer than one nearest search per pixel.
+ *
+ * The memo is a direct-mapped cache indexed by the color's top 5 bits per
+ * channel. In the 32-thousandth of the color space where a palette entry
+ * actually lives, the cache is checked against the full 24-bit color so that
+ * two neighbouring colors are never confused for one another — that is what
+ * lets an image whose colors are all in the palette come back out bit for bit.
+ * Everywhere else the bin's answer is reused as-is, because no exact palette
+ * color is at stake and the error is smaller than the bin.
+ */
+export class PaletteMapper {
+  /** The palette being mapped onto, as packed RGB triplets. */
+  readonly palette: Uint8Array;
+  /** Number of entries in {@link PaletteMapper.palette}. */
+  readonly size: number;
+
+  private readonly cacheTag = new Int32Array(BINS).fill(-1);
+  private readonly cacheValue = new Uint8Array(BINS);
+  private readonly exactBins = new Uint8Array(BINS);
+  private readonly r: Uint8Array;
+  private readonly g: Uint8Array;
+  private readonly b: Uint8Array;
+
+  constructor(palette: Uint8Array) {
+    this.palette = palette;
+    this.size = Math.min(256, (palette.length / 3) | 0);
+    this.r = new Uint8Array(this.size);
+    this.g = new Uint8Array(this.size);
+    this.b = new Uint8Array(this.size);
+    for (let i = 0; i < this.size; i++) {
+      this.r[i] = palette[i * 3];
+      this.g[i] = palette[i * 3 + 1];
+      this.b[i] = palette[i * 3 + 2];
+      const bin =
+        ((this.r[i] >> 3) << (BITS * 2)) | ((this.g[i] >> 3) << BITS) | (this.b[i] >> 3);
+      this.exactBins[bin] = 1;
+    }
+  }
+
+  /** Index of the palette entry closest to the given color, by squared error. */
+  nearest(r: number, g: number, b: number): number {
+    const slot = ((r >> 3) << (BITS * 2)) | ((g >> 3) << BITS) | (b >> 3);
+    const tag = (r << 16) | (g << 8) | b;
+    const stored = this.cacheTag[slot];
+    if (stored === tag) return this.cacheValue[slot];
+    if (stored !== -1 && this.exactBins[slot] === 0) return this.cacheValue[slot];
+
+    let best = 0;
+    let bestDistance = Infinity;
+    for (let i = 0; i < this.size; i++) {
+      const dr = r - this.r[i];
+      const dg = g - this.g[i];
+      const db = b - this.b[i];
+      const distance = dr * dr + dg * dg + db * db;
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = i;
+        if (distance === 0) break;
+      }
+    }
+    this.cacheTag[slot] = tag;
+    this.cacheValue[slot] = best;
+    return best;
+  }
+
+  /** Red channel of a palette entry. */
+  red(index: number): number {
+    return this.r[index];
+  }
+
+  /** Green channel of a palette entry. */
+  green(index: number): number {
+    return this.g[index];
+  }
+
+  /** Blue channel of a palette entry. */
+  blue(index: number): number {
+    return this.b[index];
+  }
+}
