@@ -13,9 +13,11 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v4
+      # npm 11.5.1+ is what detects the OIDC environment, so Node 24 rather
+      # than 22 — on 22 the publish silently falls back to needing a token.
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
           registry-url: https://registry.npmjs.org
       - run: npm ci
@@ -30,6 +32,11 @@ jobs:
             echo "Tag $GITHUB_REF_NAME does not match package.json version $version" >&2
             exit 1
           fi
+      # Prefers trusted publishing: with a trusted publisher configured for this
+      # package on npmjs.com, npm exchanges the workflow's OIDC token for a
+      # short-lived credential and NPM_TOKEN is never read. The secret is the
+      # fallback for before that is set up — npm cannot register a trusted
+      # publisher for a package that has never been published.
       - run: npm publish
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
