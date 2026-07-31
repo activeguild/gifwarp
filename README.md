@@ -2,7 +2,7 @@
 
 The fastest GIF encoder and decoder for JavaScript. Zero dependencies, TypeScript types, ESM and CJS.
 
-- **Decodes faster than gifuct-js and omggif** — 1.4–1.5x ahead of omggif, the quickest decoder available until now — and gets you the first frame 30–60x sooner through lazy decoding.
+- **Decodes faster than gifuct-js and omggif** — 1.25–2.7x ahead of omggif, the quickest decoder available until now — and gets you the first frame 20–90x sooner through lazy decoding.
 - **Encodes without the usual quantizer tax** — a full animation in one call, or frame by frame as they arrive.
 - **Composites for you.** GIF frames are patches, not pictures. `composeFrames` applies the disposal rules so you do not have to.
 - **Typed arrays everywhere.** Pixels, palettes and patches are all `ArrayBuffer`-backed, so they transfer to a Worker at zero copy cost.
@@ -110,21 +110,21 @@ Node 22, Linux x64, against `gifuct-js@2.1.2`, `omggif@1.0.10` and `gifenc@1.0.3
 
 | | time | |
 | --- | --- | --- |
-| gifuct-js `decompressFrames(…, true)` | 127.4 ms | |
-| omggif `decodeAndBlitFrameRGBA` | 61.2 ms | 2.1x |
-| gifwarp `composeFrames` | 41.4 ms | **3.1x** |
-| gifwarp `decodeFrames` | 37.4 ms | **3.4x** |
-| gifwarp `decodeFrames({ rgba: false })` | 27.9 ms | **4.6x** |
-| gifuct-js, first frame only | 113.1 ms | |
-| gifwarp `decodeFrameIterator`, first frame | 1.9 ms | **60x** |
+| gifuct-js `decompressFrames(…, true)` | 135.2 ms | |
+| omggif `decodeAndBlitFrameRGBA` | 79.8 ms | 1.7x |
+| gifwarp `composeFrames` | 29.7 ms | **4.6x** |
+| gifwarp `decodeFrames` | 25.8 ms | **5.3x** |
+| gifwarp `decodeFrames({ rgba: false })` | 17.1 ms | **7.9x** |
+| gifuct-js, first frame only | 116.6 ms | |
+| gifwarp `decodeFrameIterator`, first frame | 1.3 ms | **89x** |
 
-omggif is the one to beat — it blits each frame onto a canvas as it decodes, so `composeFrames` is the closest row, and it is **1.5x faster**. It is not quite a like-for-like comparison in omggif's favor: omggif deliberately leaves disposal methods to its caller, so `composeFrames` is doing strictly more work. On animations that ask for no disposal, where the two are directly comparable, their output agrees byte for byte — asserted in the test suite and on every benchmark run.
+omggif is the one to beat — it blits each frame onto a canvas as it decodes, so `composeFrames` is the closest row, and it is **2.7x faster**. It is not quite a like-for-like comparison in omggif's favor: omggif deliberately leaves disposal methods to its caller, so `composeFrames` is doing strictly more work. On animations that ask for no disposal, where the two are directly comparable, their output agrees byte for byte — asserted in the test suite and on every benchmark run.
 
 gifuct-js times vary by up to 3x between runs because its arrays of arrays keep the collector busy; the median is reported, and the spread is printed next to it.
 
-Memory retained for the decoded animation: 57.7 MB for gifuct-js, 23.9 MB for gifwarp — **2.4x less**.
+Memory retained for the decoded animation: 38.9 MB for gifuct-js, 23.9 MB for gifwarp — **1.6x less**.
 
-On deliberately incompressible input (400x300 noise, 2.4 MB) the LZW bit loop dominates and the lead narrows to **1.14x over omggif** and 1.6x over gifuct-js, with the first frame still arriving 32x sooner.
+On deliberately incompressible input (400x300 noise, 2.4 MB) the LZW bit loop dominates and the lead narrows to **1.25x over omggif** and 1.8x over gifuct-js, with the first frame still arriving 22x sooner.
 
 **Encode**, 320x240, 8 frames. Quality is the PSNR of the decoded result against the source, so speed can be read against what it cost:
 

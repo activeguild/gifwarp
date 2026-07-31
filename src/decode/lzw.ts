@@ -21,6 +21,100 @@ const pixelStack = new Uint8Array(MAX_CODES + 1);
  * @param pixelCount `width * height` of the frame.
  * @param out Optional destination of at least `pixelCount` bytes.
  */
+
+const entryStart = new Int32Array(MAX_CODES);
+const entryLength = new Int32Array(MAX_CODES);
+
+/**
+ * Copy-based variant: emits each dictionary entry as one run already present
+ * in the output, instead of walking its prefix chain into a stack.
+ *
+ * Exported for tests only, so both paths can be checked against each other;
+ * {@link lzwDecode} picks between them.
+ */
+export function lzwDecodeCopy(
+  minCodeSize: number,
+  data: Uint8Array,
+  pixelCount: number,
+  dst: Uint8Array,
+): Uint8Array {
+  const clearCode = 1 << minCodeSize;
+  const endCode = clearCode + 1;
+  let codeSize = minCodeSize + 1;
+  let codeMask = (1 << codeSize) - 1;
+  let available = clearCode + 2;
+  let datum = 0;
+  let bits = 0;
+  let readPos = 0;
+  let writePos = 0;
+  let prevStart = -1;
+  let prevLength = 0;
+  const dataLength = data.length;
+
+  outer: while (writePos < pixelCount) {
+    while (bits < codeSize) {
+      if (readPos >= dataLength) break outer;
+      datum |= data[readPos++] << bits;
+      bits += 8;
+    }
+    const code = datum & codeMask;
+    datum >>= codeSize;
+    bits -= codeSize;
+
+    if (code === endCode) break;
+    if (code === clearCode) {
+      codeSize = minCodeSize + 1;
+      codeMask = (1 << codeSize) - 1;
+      available = clearCode + 2;
+      prevStart = -1;
+      continue;
+    }
+
+    const start = writePos;
+    let length: number;
+    if (code < clearCode) {
+      dst[writePos++] = code;
+      length = 1;
+    } else if (code < available) {
+      length = entryLength[code];
+      const from = entryStart[code];
+      if (writePos + length > pixelCount) length = pixelCount - writePos;
+      if (length < 16) {
+        for (let i = 0; i < length; i++) dst[writePos + i] = dst[from + i];
+      } else {
+        dst.copyWithin(writePos, from, from + length);
+      }
+      writePos += length;
+    } else if (prevStart >= 0) {
+      length = prevLength + 1;
+      if (writePos + length > pixelCount) length = pixelCount - writePos;
+      const copy = Math.min(length, prevLength);
+      if (copy < 16) {
+        for (let i = 0; i < copy; i++) dst[writePos + i] = dst[prevStart + i];
+      } else {
+        dst.copyWithin(writePos, prevStart, prevStart + copy);
+      }
+      if (copy < length) dst[writePos + copy] = dst[prevStart];
+      writePos += length;
+    } else {
+      break;
+    }
+
+    if (prevStart >= 0 && available < MAX_CODES) {
+      entryStart[available] = prevStart;
+      entryLength[available] = prevLength + 1;
+      available++;
+      if ((available & codeMask) === 0 && available < MAX_CODES) {
+        codeSize++;
+        codeMask += available;
+      }
+    }
+    prevStart = start;
+    prevLength = length;
+  }
+  return dst;
+}
+
 export function lzwDecode(
   minCodeSize: number,
   data: Uint8Array,
@@ -28,6 +122,9 @@ export function lzwDecode(
   out?: Uint8Array,
 ): Uint8Array {
   const dst = out && out.length >= pixelCount ? out : new Uint8Array(pixelCount);
+  if (data.length > 0 && pixelCount / data.length >= 2) {
+    return lzwDecodeCopy(minCodeSize, data, pixelCount, dst);
+  }
 
   const clearCode = 1 << minCodeSize;
   const endCode = clearCode + 1;
