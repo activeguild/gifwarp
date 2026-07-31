@@ -10,6 +10,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import gifencModule from "gifenc";
+import omggif from "omggif";
 import { decompressFrames, parseGIF } from "gifuct-js";
 import {
   GifCompositor,
@@ -22,14 +23,44 @@ import {
 
 // gifenc ships CJS and ESM builds whose default export nests differently.
 const gifenc = gifencModule.GIFEncoder ? gifencModule : gifencModule.default;
+const { GifReader } = omggif;
+
+/** omggif composites as it decodes, so it lines up with our composeFrames. */
+function omggifCompose(bytes) {
+  const reader = new GifReader(bytes);
+  const canvas = new Uint8Array(reader.width * reader.height * 4);
+  const frames = [];
+  for (let i = 0; i < reader.numFrames(); i++) {
+    reader.decodeAndBlitFrameRGBA(i, canvas);
+    frames.push(canvas.slice());
+  }
+  return frames;
+}
 const here = dirname(fileURLToPath(import.meta.url));
 
+/**
+ * Times each iteration separately and reports the median.
+ *
+ * The mean is not usable here: implementations that allocate arrays of arrays
+ * hand the garbage collector enough work that single runs vary by 4x depending
+ * on the state of the heap, which would let the benchmark say whatever the
+ * author wanted it to.
+ */
 function time(label, iterations, fn) {
   fn(); // Warm up the JIT before measuring.
-  const start = process.hrtime.bigint();
-  for (let i = 0; i < iterations; i++) fn();
-  const ms = Number(process.hrtime.bigint() - start) / 1e6 / iterations;
-  return { label, ms };
+  const samples = [];
+  for (let i = 0; i < iterations; i++) {
+    const start = process.hrtime.bigint();
+    fn();
+    samples.push(Number(process.hrtime.bigint() - start) / 1e6);
+  }
+  samples.sort((a, b) => a - b);
+  return {
+    label,
+    ms: samples[samples.length >> 1],
+    best: samples[0],
+    worst: samples[samples.length - 1],
+  };
 }
 
 function report(rows) {
@@ -38,7 +69,11 @@ function report(rows) {
   for (const row of rows) {
     const speedup = baseline / row.ms;
     const suffix = row === rows[0] ? "" : `  ${speedup.toFixed(2)}x`;
-    console.log(`  ${row.label.padEnd(width)}  ${row.ms.toFixed(2).padStart(8)} ms${suffix}`);
+    const spread = `${row.best.toFixed(1)}–${row.worst.toFixed(1)}`;
+    console.log(
+      `  ${row.label.padEnd(width)}  ${row.ms.toFixed(2).padStart(8)} ms` +
+        `  (${spread.padStart(13)})${suffix}`,
+    );
   }
 }
 
@@ -112,25 +147,46 @@ function benchmarkDecode(name, bytes) {
   );
 
   const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-  const iterations = bytes.length > 2_000_000 ? 3 : 10;
+  // Enough samples for the median to be meaningful even when a garbage
+  // collection lands in the middle of one of them.
+  const iterations = bytes.length > 8_000_000 ? 7 : 15;
 
   report([
     time("gifuct-js  decompressFrames(patch)", iterations, () =>
       decompressFrames(parseGIF(buffer), true),
     ),
+    time("omggif     decodeAndBlitFrameRGBA ", iterations, () => omggifCompose(bytes)),
+    time("gifcodec   composeFrames          ", iterations, () => composeFrames(bytes)),
     time("gifcodec   decodeFrames(rgba)     ", iterations, () => decodeFrames(bytes)),
     time("gifcodec   decodeFrames(indices)  ", iterations, () =>
       decodeFrames(bytes, { rgba: false }),
     ),
-    time("gifcodec   composeFrames          ", iterations, () => composeFrames(bytes)),
   ]);
 
-  // Time to first frame is what a viewer actually waits for.
+  // omggif blits frames onto a canvas but leaves disposal to its caller, so the
+  // outputs are only comparable when no frame asks for disposal.
+  if (info.frames.every((frame) => frame.disposal <= 1)) {
+    const ours = composeFrames(bytes);
+    const theirs = omggifCompose(bytes);
+    let differing = 0;
+    for (let f = 0; f < ours.length; f++) {
+      for (let i = 0; i < ours[f].rgba.length; i++) {
+        if (ours[f].rgba[i] !== theirs[f][i]) differing++;
+      }
+    }
+    console.log(`  composited output vs omggif: ${differing} differing bytes`);
+  } else {
+    console.log("  composited output vs omggif: skipped, this file uses disposal");
+  }
+
+  // Time to first frame is what a viewer actually waits for. The lazy path is
+  // a couple of milliseconds, small enough that one unlucky collection would
+  // dominate a short run, so it gets more samples.
   report([
     time("gifuct-js  first frame            ", iterations, () =>
       decompressFrames(parseGIF(buffer), true).at(0),
     ),
-    time("gifcodec   first frame (lazy)     ", iterations, () =>
+    time("gifcodec   first frame (lazy)     ", iterations * 4, () =>
       decodeFrameIterator(bytes).next(),
     ),
   ]);
@@ -167,14 +223,41 @@ function benchmarkEncode(name, width, height, frames) {
   ];
   report(rows);
 
-  const sizes = [
-    ["gifenc", buildWithGifenc(width, height, frames).length],
-    ["gifcodec", encodeGif({ width, height, frames: inputs }).length],
-    ["gifcodec global", encodeGif({ width, height, palette: "global", frames: inputs }).length],
+  // Speed means nothing without the quality it was bought at, so decode each
+  // encoder's output back and measure how far it drifted from the source.
+  const variants = [
+    ["gifenc   quantize per frame ", buildWithGifenc(width, height, frames)],
+    ["gifenc   palette reused     ", buildWithGifenc(width, height, frames, { sharedPalette: true })],
+    ["gifcodec local              ", encodeGif({ width, height, frames: inputs })],
+    ["gifcodec global             ", encodeGif({ width, height, palette: "global", frames: inputs })],
+    [
+      "gifcodec local + FS dither  ",
+      encodeGif({ width, height, dither: "floyd-steinberg", frames: inputs }),
+    ],
   ];
-  console.log(
-    `  output size: ${sizes.map(([label, size]) => `${label} ${(size / 1024).toFixed(0)} KB`).join(", ")}`,
-  );
+
+  console.log("  quality of the round trip:");
+  for (const [label, bytes] of variants) {
+    const decoded = composeFrames(bytes);
+    let squared = 0;
+    let samples = 0;
+    for (let f = 0; f < frames.length; f++) {
+      const source = frames[f];
+      const result = decoded[f].rgba;
+      for (let i = 0; i < source.length; i += 4) {
+        for (let c = 0; c < 3; c++) {
+          const delta = source[i + c] - result[i + c];
+          squared += delta * delta;
+          samples++;
+        }
+      }
+    }
+    const psnr = 10 * Math.log10((255 * 255) / (squared / samples));
+    console.log(
+      `    ${label}  PSNR ${psnr.toFixed(2).padStart(6)} dB` +
+        `  ${(bytes.length / 1024).toFixed(0).padStart(4)} KB`,
+    );
+  }
 }
 
 // Fixtures come from gifenc where it is quick, and from our own encoder for

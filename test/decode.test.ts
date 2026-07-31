@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { GIFEncoder, applyPalette, quantize } from "gifenc";
 import { decompressFrames, parseGIF } from "gifuct-js";
+import { GifReader } from "omggif";
 import {
   Disposal,
   GifCompositor,
@@ -302,6 +303,31 @@ describe("GifCompositor", () => {
     });
 
     expect(Array.from(screen)).toEqual([1, 2, 3, 255]);
+  });
+
+  it("agrees with omggif byte for byte where omggif has an opinion", () => {
+    // omggif blits each frame onto a canvas but deliberately leaves disposal to
+    // its caller, so its output is only comparable for animations whose frames
+    // ask for no disposal. Within that range it is an independent check on
+    // decompression, palettes, frame placement and transparent blitting.
+    const width = 40;
+    const height = 32;
+    const sources = [0, 1, 2, 3].map((i) => gradientFrame(width, height, i));
+    const bytes = encodeWithGifenc(width, height, sources);
+
+    for (const frame of parseGif(bytes).frames) {
+      expect(frame.disposal).toBeLessThanOrEqual(Disposal.None);
+    }
+
+    const reader = new GifReader(bytes);
+    const canvas = new Uint8Array(width * height * 4);
+    const ours = composeFrames(bytes);
+
+    expect(reader.numFrames()).toBe(ours.length);
+    for (let i = 0; i < ours.length; i++) {
+      reader.decodeAndBlitFrameRGBA(i, canvas);
+      expect(Array.from(ours[i].rgba)).toEqual(Array.from(canvas));
+    }
   });
 
   it("composes an animation into full-screen frames", () => {
