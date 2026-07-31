@@ -1,4 +1,4 @@
-# gifcodec
+# gifwarp
 
 The fastest GIF encoder and decoder for JavaScript. Zero dependencies, TypeScript types, ESM and CJS.
 
@@ -8,13 +8,13 @@ The fastest GIF encoder and decoder for JavaScript. Zero dependencies, TypeScrip
 - **Typed arrays everywhere.** Pixels, palettes and patches are all `ArrayBuffer`-backed, so they transfer to a Worker at zero copy cost.
 
 ```sh
-npm install gifcodec
+npm install gifwarp
 ```
 
 ## Decoding
 
 ```ts
-import { decodeFrames, composeFrames, readGifInfo } from "gifcodec";
+import { decodeFrames, composeFrames, readGifInfo } from "gifwarp";
 
 const bytes = new Uint8Array(await file.arrayBuffer());
 
@@ -31,7 +31,7 @@ const screens = composeFrames(bytes);
 Painting an animation onto a canvas is the compositor plus a timer:
 
 ```ts
-import { composeFrameIterator, parseGif } from "gifcodec";
+import { composeFrameIterator, parseGif } from "gifwarp";
 
 const gif = parseGif(bytes);
 const context = canvas.getContext("2d")!;
@@ -55,7 +55,7 @@ for (const frame of decodeFrameIterator(bytes, { rgba: false, reuseBuffers: true
 ## Encoding
 
 ```ts
-import { encodeGif } from "gifcodec";
+import { encodeGif } from "gifwarp";
 
 const gif = encodeGif({
   width: 320,
@@ -72,7 +72,7 @@ const gif = encodeGif({
 When frames arrive over time, stream them instead so nothing has to be held in memory:
 
 ```ts
-import { GifEncoder } from "gifcodec";
+import { GifEncoder } from "gifwarp";
 
 const encoder = new GifEncoder({ width, height, maxColors: 128, dither: "floyd-steinberg" });
 for await (const frame of capture()) {
@@ -104,7 +104,7 @@ With transparency on, each frame is written full-size with `Disposal.RestoreBack
 
 ## Benchmarks
 
-Node 22, Linux x64, against `gifuct-js@2.1.2`, `omggif@1.0.10` and `gifenc@1.0.3`. Median of 15 runs. Reproduce with `npm run build && npm run bench`.
+Node 22, Linux x64, against `gifuct-js@2.1.2`, `omggif@1.0.10` and `gifenc@1.0.3`. Median of 15 runs. Reproduce with `npm run bench`.
 
 **Decode**, 500x500, 20 frames:
 
@@ -112,17 +112,17 @@ Node 22, Linux x64, against `gifuct-js@2.1.2`, `omggif@1.0.10` and `gifenc@1.0.3
 | --- | --- | --- |
 | gifuct-js `decompressFrames(…, true)` | 127.4 ms | |
 | omggif `decodeAndBlitFrameRGBA` | 61.2 ms | 2.1x |
-| gifcodec `composeFrames` | 41.4 ms | **3.1x** |
-| gifcodec `decodeFrames` | 37.4 ms | **3.4x** |
-| gifcodec `decodeFrames({ rgba: false })` | 27.9 ms | **4.6x** |
+| gifwarp `composeFrames` | 41.4 ms | **3.1x** |
+| gifwarp `decodeFrames` | 37.4 ms | **3.4x** |
+| gifwarp `decodeFrames({ rgba: false })` | 27.9 ms | **4.6x** |
 | gifuct-js, first frame only | 113.1 ms | |
-| gifcodec `decodeFrameIterator`, first frame | 1.9 ms | **60x** |
+| gifwarp `decodeFrameIterator`, first frame | 1.9 ms | **60x** |
 
 omggif is the one to beat — it blits each frame onto a canvas as it decodes, so `composeFrames` is the closest row, and it is **1.5x faster**. It is not quite a like-for-like comparison in omggif's favor: omggif deliberately leaves disposal methods to its caller, so `composeFrames` is doing strictly more work. On animations that ask for no disposal, where the two are directly comparable, their output agrees byte for byte — asserted in the test suite and on every benchmark run.
 
 gifuct-js times vary by up to 3x between runs because its arrays of arrays keep the collector busy; the median is reported, and the spread is printed next to it.
 
-Memory retained for the decoded animation: 57.7 MB for gifuct-js, 23.9 MB for gifcodec — **2.4x less**.
+Memory retained for the decoded animation: 57.7 MB for gifuct-js, 23.9 MB for gifwarp — **2.4x less**.
 
 On deliberately incompressible input (400x300 noise, 2.4 MB) the LZW bit loop dominates and the lead narrows to **1.14x over omggif** and 1.6x over gifuct-js, with the first frame still arriving 32x sooner.
 
@@ -132,10 +132,10 @@ On deliberately incompressible input (400x300 noise, 2.4 MB) the LZW bit loop do
 | --- | --- | --- | --- |
 | gifenc, quantizing every frame | 4290 ms | 29.58 dB | 119 KB |
 | gifenc, one palette reused | 565 ms | 24.28 dB | 112 KB |
-| gifcodec `encodeGif` | 169 ms | **29.12 dB** | 126 KB |
-| gifcodec `encodeGif({ palette: "global" })` | 91 ms | **28.11 dB** | 119 KB |
+| gifwarp `encodeGif` | 169 ms | **29.12 dB** | 126 KB |
+| gifwarp `encodeGif({ palette: "global" })` | 91 ms | **28.11 dB** | 119 KB |
 
-Read honestly: against gifenc's per-frame quantizer gifcodec is **25x faster for 0.46 dB less quality and 6% more bytes**. Against the palette-reuse pattern gifenc's own README recommends, gifcodec is 6x faster *and* 3.8 dB better. If you want the last half a decibel and do not care what it costs, gifenc's quantizer is still the better one.
+Read honestly: against gifenc's per-frame quantizer gifwarp is **25x faster for 0.46 dB less quality and 6% more bytes**. Against the palette-reuse pattern gifenc's own README recommends, gifwarp is 6x faster *and* 3.8 dB better. If you want the last half a decibel and do not care what it costs, gifenc's quantizer is still the better one.
 
 Dithering trades measured error for perceptual smoothness — `dither: "floyd-steinberg"` here scores 26.67 dB and 299 KB. Use it for banding on gradients, not to chase this number.
 
@@ -148,10 +148,10 @@ If you are decoding in a browser that has `ImageDecoder` (Chrome, Edge, Safari 1
 ```ts
 const decoder = ImageDecoder.isTypeSupported("image/gif")
   ? nativeDecoder(bytes)
-  : gifcodecDecoder(bytes);
+  : gifwarpDecoder(bytes);
 ```
 
-gifcodec is the right choice as the fallback, on the encode side, in Node, in a Worker, or when you need palette indices and frame metadata that `ImageDecoder` does not expose.
+gifwarp is the right choice as the fallback, on the encode side, in Node, in a Worker, or when you need palette indices and frame metadata that `ImageDecoder` does not expose.
 
 ## API
 
