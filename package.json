@@ -19,12 +19,12 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/activeguild/gifcodec.git"
+    "url": "git+https://github.com/activeguild/gifwarp.git"
   },
   "bugs": {
-    "url": "https://github.com/activeguild/gifcodec/issues"
+    "url": "https://github.com/activeguild/gifwarp/issues"
   },
-  "homepage": "https://github.com/activeguild/gifcodec#readme",
+  "homepage": "https://github.com/activeguild/gifwarp#readme",
   "type": "module",
   "sideEffects": false,
   "exports": {
