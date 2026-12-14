@@ -27,6 +27,28 @@ function tableSizeFor(colors: number): number {
   return size;
 }
 
+/**
+ * Checks a caller-supplied palette: packed RGB triplets, 1 to 256 entries.
+ * Anything else used to be truncated or padded silently.
+ */
+function validatePalette(palette: Uint8Array, name: string): void {
+  if (!(palette instanceof Uint8Array)) throw new GifError(`${name} must be a Uint8Array`);
+  if (palette.length === 0 || palette.length % 3 !== 0) {
+    throw new GifError(`${name} must hold whole RGB triplets, received ${palette.length} bytes`);
+  }
+  if (palette.length > 256 * 3) {
+    throw new GifError(`${name} has ${palette.length / 3} colors; a GIF allows at most 256`);
+  }
+}
+
+/**
+ * Where the transparent color goes. A palette with a free slot puts it just
+ * past the last color; a full 256-color palette has to give up its last entry.
+ */
+function transparentSlot(colors: number): number {
+  return colors < 256 ? colors : 255;
+}
+
 function isAligned(view: FrameSource): boolean {
   return view.byteOffset % 4 === 0;
 }
@@ -152,6 +174,7 @@ export class GifEncoder {
   private transparent: boolean | undefined;
   private globalPalette: Uint8Array | null = null;
   private globalMapper: PaletteMapper | null = null;
+  private globalReservedMapper: PaletteMapper | null = null;
   private headerPalette: Uint8Array | null = null;
   private headerTableSize = 0;
   private previous: Uint8ClampedArray | null = null;
@@ -181,6 +204,7 @@ export class GifEncoder {
     this.transparent = options.transparent;
 
     if (this.fixedPalette) {
+      validatePalette(this.fixedPalette, "fixedPalette");
       this.globalPalette = this.fixedPalette;
       this.globalMapper = new PaletteMapper(this.fixedPalette);
     }
@@ -235,30 +259,43 @@ export class GifEncoder {
 
     const reserved = needsTransparentIndex ? 1 : 0;
     let palette: Uint8Array;
-    let mapper: PaletteMapper;
+    let mapper: PaletteMapper | null = null;
     let isGlobal = false;
 
     if (frame.palette) {
+      validatePalette(frame.palette, "frame palette");
       palette = frame.palette;
-      mapper = new PaletteMapper(palette);
     } else if (this.globalPalette && this.globalMapper) {
       palette = this.globalPalette;
       mapper = this.globalMapper;
       isGlobal = true;
     } else {
       palette = quantize(source, this.maxColors - reserved, this.alphaThreshold);
-      mapper = new PaletteMapper(palette);
       if (this.paletteMode === "global") {
         this.globalPalette = palette;
-        this.globalMapper = mapper;
+        this.globalMapper = new PaletteMapper(palette);
+        mapper = this.globalMapper;
         isGlobal = true;
       }
     }
 
     const colors = Math.min(256, (palette.length / 3) | 0);
-    // With a full 256-color palette there is no free slot, so the last entry
-    // doubles as the transparent one.
-    const transparentIndex = needsTransparentIndex ? Math.min(colors, 255) : -1;
+    const transparentIndex = needsTransparentIndex ? transparentSlot(colors) : -1;
+    // When the transparent slot is one of the palette's own entries, no opaque
+    // pixel may be mapped onto it or it would come out see-through.
+    const excluded = transparentIndex >= 0 && transparentIndex < colors ? transparentIndex : -1;
+    if (excluded >= 0) {
+      if (isGlobal) {
+        if (!this.globalReservedMapper) {
+          this.globalReservedMapper = new PaletteMapper(palette, excluded);
+        }
+        mapper = this.globalReservedMapper;
+      } else {
+        mapper = new PaletteMapper(palette, excluded);
+      }
+    } else if (!mapper) {
+      mapper = new PaletteMapper(palette);
+    }
     const tableSize = tableSizeFor(Math.max(colors + reserved, 2));
 
     const indices = remap(

@@ -209,12 +209,17 @@ export function quantize(
  * lets an image whose colors are all in the palette come back out bit for bit.
  * Everywhere else the bin's answer is reused as-is, because no exact palette
  * color is at stake and the error is smaller than the bin.
+ *
+ * An `excludedIndex` takes one entry out of the search, so that a slot
+ * reserved for transparency is never handed out to an opaque color.
  */
 export class PaletteMapper {
   /** The palette being mapped onto, as packed RGB triplets. */
   readonly palette: Uint8Array;
   /** Number of entries in {@link PaletteMapper.palette}. */
   readonly size: number;
+  /** Palette index that {@link PaletteMapper.nearest} never returns, or -1. */
+  readonly excludedIndex: number;
 
   private readonly cacheTag = new Int32Array(BINS).fill(-1);
   private readonly cacheValue = new Uint8Array(BINS);
@@ -223,9 +228,13 @@ export class PaletteMapper {
   private readonly g: Uint8Array;
   private readonly b: Uint8Array;
 
-  constructor(palette: Uint8Array) {
+  constructor(palette: Uint8Array, excludedIndex = -1) {
     this.palette = palette;
     this.size = Math.min(256, (palette.length / 3) | 0);
+    this.excludedIndex = excludedIndex >= 0 && excludedIndex < this.size ? excludedIndex : -1;
+    if (this.excludedIndex >= 0 && this.size < 2) {
+      throw new RangeError("A palette with one entry has nothing left once that entry is excluded");
+    }
     this.r = new Uint8Array(this.size);
     this.g = new Uint8Array(this.size);
     this.b = new Uint8Array(this.size);
@@ -233,6 +242,7 @@ export class PaletteMapper {
       this.r[i] = palette[i * 3];
       this.g[i] = palette[i * 3 + 1];
       this.b[i] = palette[i * 3 + 2];
+      if (i === this.excludedIndex) continue;
       const bin =
         ((this.r[i] >> 3) << (BITS * 2)) | ((this.g[i] >> 3) << BITS) | (this.b[i] >> 3);
       this.exactBins[bin] = 1;
@@ -247,9 +257,11 @@ export class PaletteMapper {
     if (stored === tag) return this.cacheValue[slot];
     if (stored !== -1 && this.exactBins[slot] === 0) return this.cacheValue[slot];
 
-    let best = 0;
+    const excluded = this.excludedIndex;
+    let best = excluded === 0 ? 1 : 0;
     let bestDistance = Infinity;
     for (let i = 0; i < this.size; i++) {
+      if (i === excluded) continue;
       const dr = r - this.r[i];
       const dg = g - this.g[i];
       const db = b - this.b[i];

@@ -44,6 +44,12 @@ export interface RawFrame {
   readonly dataRanges: Int32Array;
   /** Total number of LZW payload bytes across every sub-block. */
   readonly dataLength: number;
+  /**
+   * Whether the file ended inside this frame's image data, before its
+   * terminating zero-length sub-block. The frame still decodes as far as its
+   * data goes; the rest of its pixels are left at index 0.
+   */
+  readonly truncated: boolean;
 }
 
 /** The structure of a GIF file, without any pixel data decoded. */
@@ -66,6 +72,48 @@ export interface ParsedGif {
   readonly frames: RawFrame[];
   /** Contents of any comment extension blocks. */
   readonly comments: string[];
+  /** Whether the file ended before its trailer byte. */
+  readonly truncated: boolean;
+}
+
+/** Options for {@link parseGif}, and for every function that parses a buffer. */
+export interface ParseOptions {
+  /**
+   * Accept a file that stops early — partway through a frame's image data or
+   * before the trailer — and decode what is there. Defaults to `true`, since
+   * cut-off GIFs are common. With `false` such a file throws a `GifError`.
+   *
+   * Files whose structure is invalid throw either way.
+   */
+  allowTruncated?: boolean;
+  /**
+   * Resource limits, checked while parsing and before any pixel buffer is
+   * allocated. Omitted fields keep their defaults; see {@link DecodeLimits}.
+   */
+  limits?: DecodeLimits;
+}
+
+/**
+ * Caps on how much work and memory decoding a file may cost. Exceeding one
+ * throws a `GifError` before anything large is allocated. Each field defaults
+ * to the value in `DEFAULT_DECODE_LIMITS`; pass `Infinity` to lift one.
+ */
+export interface DecodeLimits {
+  /** Largest input accepted, in bytes. Default 256 MiB. */
+  maxInputBytes?: number;
+  /** Largest logical screen, as width × height. Default 8192 × 8192. */
+  maxScreenPixels?: number;
+  /** Largest single frame, as width × height. Default 8192 × 8192. */
+  maxFramePixels?: number;
+  /** Most image blocks in one file. Default 100,000. */
+  maxFrames?: number;
+  /**
+   * Most pixels decoded across every frame together, the sum of each frame's
+   * width × height. {@link composeFrames}, which keeps a full-screen copy of
+   * every frame, also counts screen width × height per frame against it.
+   * Default 2^30.
+   */
+  maxTotalPixels?: number;
 }
 
 /** A frame with its pixels decoded. */
@@ -99,7 +147,7 @@ export interface DecodedFrame {
 }
 
 /** Options for {@link decodeFrames} and {@link decodeFrameIterator}. */
-export interface DecodeOptions {
+export interface DecodeOptions extends ParseOptions {
   /**
    * Also produce {@link DecodedFrame.rgba} for each frame. Defaults to `true`.
    * Turn it off when you only need palette indices, or when you are going to

@@ -127,3 +127,13 @@ describe("deinterlace", () => {
     }
   });
 });
+
+describe("PaletteMapper excludedIndex", () => {
+  it("never returns the excluded entry, even for an exact match", () => {
+    const palette = Uint8Array.of(0, 0, 0, 250, 250, 250, 255, 255, 255);
+    const mapper = new PaletteMapper(palette, 2);
+    expect(mapper.nearest(255, 255, 255)).toBe(1);
+    expect(mapper.nearest(0, 0, 0)).toBe(0);
+    expect(new PaletteMapper(palette, 0).nearest(0, 0, 0)).not.toBe(0);
+  });
+});

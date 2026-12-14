@@ -23,6 +23,7 @@ export { Disposal } from "./types.js";
 
 export type {
   ComposedFrame,
+  DecodeLimits,
   DecodeOptions,
   DecodedFrame,
   DisposalMethod,
@@ -31,11 +32,13 @@ export type {
   EncodeInput,
   EncodeOptions,
   FrameSource,
+  ParseOptions,
   ParsedGif,
   RawFrame,
 } from "./types.js";
 
 export { collectFrameData, parseGif } from "./decode/parse.js";
+export { DEFAULT_DECODE_LIMITS } from "./decode/limits.js";
 export { decodeFrameIterator, decodeFrames, decodeGif, readGifInfo } from "./decode/decode.js";
 export type { DecodedGif } from "./decode/decode.js";
 export { GifCompositor, composeFrameIterator, composeFrames } from "./decode/compose.js";
