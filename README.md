@@ -159,15 +159,38 @@ gifwarp is the right choice as the fallback, on the encode side, in Node, in a W
 
 ### Decoding
 
-- `parseGif(source)` — structure only, no pixels decoded. Frames keep byte ranges into the source.
+- `parseGif(source, options?)` — structure only, no pixels decoded. Frames keep byte ranges into the source.
 - `decodeFrames(source, options?)` — every frame at once.
 - `decodeFrameIterator(source, options?)` — a generator that decodes on demand. `reuseBuffers: true` shares one scratch buffer per frame.
 - `decodeGif(source, options?)` — frames plus file-level metadata.
-- `readGifInfo(source)` — dimensions, frame count, duration, loop count, without decompressing anything.
-- `composeFrames(source)` / `composeFrameIterator(source, options?)` — full-screen RGBA per frame.
+- `readGifInfo(source, options?)` — dimensions, frame count, duration, loop count, without decompressing anything.
+- `composeFrames(source, options?)` / `composeFrameIterator(source, options?)` — full-screen RGBA per frame.
 - `GifCompositor` — the compositor on its own, if you are driving decoding yourself.
 
-`source` may be a `Uint8Array`, a `Uint8ClampedArray`, an `ArrayBuffer`, or the result of `parseGif`.
+`source` may be a `Uint8Array`, a `Uint8ClampedArray`, an `ArrayBuffer`, or the result of `parseGif`. A typed-array view is read from its own `byteOffset` for its own `byteLength`, so a `subarray()` of a larger buffer works as expected.
+
+Every function that parses a buffer also takes `allowTruncated` (see [Errors](#errors)) and `limits`.
+
+### Resource limits
+
+A GIF can claim a 65535 × 65535 screen in a handful of bytes, so decoding untrusted files without bounds can make a browser tab try to allocate gigabytes. Every function that parses a buffer checks these limits while parsing — before any pixel buffer is allocated — and throws a `GifError` naming the limit when one is exceeded:
+
+| Limit | Default | Bounds |
+| --- | --- | --- |
+| `maxInputBytes` | 256 MiB | Size of the input buffer. |
+| `maxScreenPixels` | 8192 × 8192 (67,108,864) | Logical screen width × height. |
+| `maxFramePixels` | 8192 × 8192 (67,108,864) | One frame's width × height. |
+| `maxFrames` | 100,000 | Number of image blocks. |
+| `maxTotalPixels` | 2^30 (1,073,741,824) | Sum of every frame's width × height. `composeFrames`, which keeps a full-screen copy of each frame, also counts screen width × height per frame. |
+
+The defaults are exported as `DEFAULT_DECODE_LIMITS`. Override any of them per call; the rest keep their defaults, and `Infinity` lifts one entirely:
+
+```ts
+decodeFrames(bytes, { limits: { maxFrames: 500, maxScreenPixels: 2048 * 2048 } });
+parseGif(trustedBytes, { limits: { maxScreenPixels: Infinity, maxFramePixels: Infinity } });
+```
+
+Limits given with an already-parsed GIF are checked again against it. A negative or non-numeric limit throws a `RangeError`.
 
 ### Encoding
 
@@ -184,6 +207,7 @@ Anything malformed throws `GifError`, which carries the byte `offset` the parser
 
 - **Invalid structure always throws**: a header other than `GIF87a` / `GIF89a`, a Graphics Control Extension whose block size is not 4, an LZW minimum code size outside 2–8, an unknown block marker, or a header, descriptor, color table or extension cut short.
 - **A file that just stops early is accepted** by default, since partial GIFs are common in the wild. If it ends inside a frame's image data, that frame gets `truncated: true` and is decoded as far as its data goes; if it ends before the trailer byte, the parsed GIF gets `truncated: true`. Truncated LZW data inside a complete file is likewise decoded as far as it goes. Pass `allowTruncated: false` (to `parseGif`, the decode functions, `readGifInfo` or `composeFrames`) to throw instead.
+- **A file over a [resource limit](#resource-limits) throws** before anything large is allocated.
 
 ## Correctness
 

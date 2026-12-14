@@ -3,9 +3,11 @@ import { GIFEncoder, applyPalette, quantize } from "gifenc";
 import { decompressFrames, parseGIF } from "gifuct-js";
 import { GifReader } from "omggif";
 import {
+  DEFAULT_DECODE_LIMITS,
   Disposal,
   GifCompositor,
   GifError,
+  composeFrameIterator,
   composeFrames,
   decodeFrameIterator,
   decodeFrames,
@@ -614,5 +616,120 @@ describe("structure validation", () => {
     for (const end of [descriptor + 4, descriptor + 10, gce + 4, 13 + 5]) {
       expect(() => parseGif(bytes.subarray(0, end)), `cut at ${end}`).toThrow(GifError);
     }
+  });
+});
+
+describe("decode limits", () => {
+  /**
+   * A GIF whose header and image descriptors claim the given sizes, while
+   * carrying almost no data: one 2-bit LZW sub-block per frame. Decoding it
+   * with no limits would allocate whatever the sizes say.
+   */
+  function claimedGif(screen: [number, number], frames: Array<[number, number]>): Uint8Array {
+    const bytes: number[] = [];
+    const short = (v: number) => bytes.push(v & 0xff, (v >> 8) & 0xff);
+    for (const char of "GIF89a") bytes.push(char.charCodeAt(0));
+    short(screen[0]);
+    short(screen[1]);
+    bytes.push(0x80, 0, 0, 0, 0, 0, 255, 255, 255); // Two-color global table.
+    for (const [w, h] of frames) {
+      bytes.push(0x2c);
+      short(0);
+      short(0);
+      short(w);
+      short(h);
+      bytes.push(0, 2, 2, 0x4c, 0x01, 0); // Clear, 0, end; then terminator.
+    }
+    bytes.push(0x3b);
+    return Uint8Array.from(bytes);
+  }
+
+  it("documents its defaults", () => {
+    expect(DEFAULT_DECODE_LIMITS).toEqual({
+      maxInputBytes: 256 * 1024 * 1024,
+      maxScreenPixels: 8192 * 8192,
+      maxFramePixels: 8192 * 8192,
+      maxFrames: 100_000,
+      maxTotalPixels: 1024 * 1024 * 1024,
+    });
+    expect(Object.isFrozen(DEFAULT_DECODE_LIMITS)).toBe(true);
+  });
+
+  it("rejects input larger than maxInputBytes", () => {
+    const bytes = claimedGif([4, 4], [[4, 4]]);
+    expect(() => parseGif(bytes, { limits: { maxInputBytes: bytes.length - 1 } })).toThrow(
+      /Input size/,
+    );
+    expect(parseGif(bytes, { limits: { maxInputBytes: bytes.length } }).frames.length).toBe(1);
+  });
+
+  it("rejects a logical screen larger than maxScreenPixels", () => {
+    const bytes = claimedGif([20, 10], [[1, 1]]);
+    expect(() => parseGif(bytes, { limits: { maxScreenPixels: 199 } })).toThrow(/screen/);
+    expect(() => parseGif(bytes, { limits: { maxScreenPixels: 200 } })).not.toThrow();
+  });
+
+  it("rejects a frame larger than maxFramePixels", () => {
+    const bytes = claimedGif([4, 4], [[2, 2], [8, 5]]);
+    expect(() => decodeFrames(bytes, { limits: { maxFramePixels: 39 } })).toThrow(/Frame pixel/);
+    const frames = decodeFrames(bytes, { limits: { maxFramePixels: 40 } });
+    expect(frames[1].pixels.length).toBe(40);
+  });
+
+  it("rejects more frames than maxFrames", () => {
+    const bytes = claimedGif([4, 4], [[1, 1], [1, 1], [1, 1]]);
+    expect(() => parseGif(bytes, { limits: { maxFrames: 2 } })).toThrow(/Frame count/);
+    expect(parseGif(bytes, { limits: { maxFrames: 3 } }).frames.length).toBe(3);
+  });
+
+  it("rejects more decoded pixels in total than maxTotalPixels", () => {
+    const bytes = claimedGif([10, 10], [[10, 10], [10, 10], [5, 4]]);
+    expect(() => decodeFrames(bytes, { limits: { maxTotalPixels: 219 } })).toThrow(/Total/);
+    expect(decodeFrames(bytes, { limits: { maxTotalPixels: 220 } }).length).toBe(3);
+  });
+
+  it("counts every full-screen copy against maxTotalPixels in composeFrames", () => {
+    const bytes = claimedGif([10, 10], [[1, 1], [1, 1], [1, 1]]);
+    expect(() => composeFrames(bytes, { limits: { maxTotalPixels: 299 } })).toThrow(/Composed/);
+    expect(composeFrames(bytes, { limits: { maxTotalPixels: 300 } }).length).toBe(3);
+  });
+
+  it("throws GifError before allocating for a 65535 x 65535 frame", () => {
+    // Without a limit this would need a 4 GiB index buffer and 16 GiB of RGBA,
+    // which fails with a RangeError (or exhausts memory) instead.
+    const bytes = claimedGif([65535, 65535], [[65535, 65535]]);
+    for (const run of [
+      () => parseGif(bytes),
+      () => readGifInfo(bytes),
+      () => decodeFrames(bytes),
+      () => decodeFrameIterator(bytes, { reuseBuffers: true }).next(),
+      () => composeFrames(bytes),
+      () => composeFrameIterator(bytes).next(),
+    ]) {
+      expect(run).toThrow(GifError);
+    }
+    // A small screen does not let a huge frame through either.
+    const huge = claimedGif([16, 16], [[65535, 65535]]);
+    expect(() => decodeFrames(huge)).toThrow(/Frame pixel count 4294836225/);
+  });
+
+  it("checks a ParsedGif again when a call passes stricter limits", () => {
+    const parsed = parseGif(claimedGif([4, 4], [[4, 4], [4, 4]]));
+    expect(decodeFrames(parsed).length).toBe(2);
+    expect(() => decodeFrames(parsed, { limits: { maxFrames: 1 } })).toThrow(GifError);
+  });
+
+  it("lifts a limit set to Infinity and refuses nonsense values", () => {
+    const bytes = claimedGif([4, 4], [[1, 1]]);
+    expect(() => parseGif(bytes, { limits: { maxInputBytes: Infinity } })).not.toThrow();
+    for (const bad of [-1, Number.NaN, "10" as unknown as number]) {
+      expect(() => parseGif(bytes, { limits: { maxFrames: bad } })).toThrow(RangeError);
+    }
+  });
+
+  it("leaves ordinary files alone under the defaults", () => {
+    const bytes = encodeWithGifenc(64, 48, [0, 1, 2].map((i) => gradientFrame(64, 48, i)));
+    expect(decodeFrames(bytes).length).toBe(3);
+    expect(composeFrames(bytes).length).toBe(3);
   });
 });

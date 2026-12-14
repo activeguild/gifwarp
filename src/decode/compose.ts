@@ -1,6 +1,7 @@
 import { Disposal } from "../types.js";
 import type { ComposedFrame, DecodedFrame, ParseOptions, ParsedGif } from "../types.js";
 import { decodeFrameIterator, toParsed } from "./decode.js";
+import { limitError, pixelsOf, resolveLimits } from "./limits.js";
 import { LITTLE_ENDIAN, packPalette } from "./rgba.js";
 
 /** The part of a frame that lands on the screen, in both coordinate systems. */
@@ -204,5 +205,10 @@ export function composeFrames(
   source: ArrayBuffer | Uint8Array | Uint8ClampedArray | ParsedGif,
   options: ParseOptions = {},
 ): ComposedFrame[] {
-  return [...composeFrameIterator(source, { ...options, copy: true })];
+  const parsed = toParsed(source, options);
+  // Every frame keeps its own full-screen copy here, so that is what to bound.
+  const limit = resolveLimits(options.limits).maxTotalPixels;
+  const total = pixelsOf(parsed.width, parsed.height) * parsed.frames.length;
+  if (total > limit) throw limitError("Composed pixel count", total, limit);
+  return [...composeFrameIterator(parsed, { copy: true })];
 }

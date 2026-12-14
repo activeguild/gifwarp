@@ -86,6 +86,34 @@ export interface ParseOptions {
    * Files whose structure is invalid throw either way.
    */
   allowTruncated?: boolean;
+  /**
+   * Resource limits, checked while parsing and before any pixel buffer is
+   * allocated. Omitted fields keep their defaults; see {@link DecodeLimits}.
+   */
+  limits?: DecodeLimits;
+}
+
+/**
+ * Caps on how much work and memory decoding a file may cost. Exceeding one
+ * throws a `GifError` before anything large is allocated. Each field defaults
+ * to the value in `DEFAULT_DECODE_LIMITS`; pass `Infinity` to lift one.
+ */
+export interface DecodeLimits {
+  /** Largest input accepted, in bytes. Default 256 MiB. */
+  maxInputBytes?: number;
+  /** Largest logical screen, as width × height. Default 8192 × 8192. */
+  maxScreenPixels?: number;
+  /** Largest single frame, as width × height. Default 8192 × 8192. */
+  maxFramePixels?: number;
+  /** Most image blocks in one file. Default 100,000. */
+  maxFrames?: number;
+  /**
+   * Most pixels decoded across every frame together, the sum of each frame's
+   * width × height. {@link composeFrames}, which keeps a full-screen copy of
+   * every frame, also counts screen width × height per frame against it.
+   * Default 2^30.
+   */
+  maxTotalPixels?: number;
 }
 
 /** A frame with its pixels decoded. */

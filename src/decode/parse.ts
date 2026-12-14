@@ -1,4 +1,5 @@
 import { GifError } from "../internal/errors.js";
+import { limitError, pixelsOf, resolveLimits } from "./limits.js";
 import type { DisposalMethod, ParseOptions, ParsedGif, RawFrame } from "../types.js";
 
 const EXTENSION = 0x21;
@@ -85,6 +86,11 @@ export function parseGif(
 ): ParsedGif {
   const bytes = toBytes(source);
   const allowTruncated = options.allowTruncated !== false;
+  const limits = resolveLimits(options.limits);
+
+  if (bytes.length > limits.maxInputBytes) {
+    throw limitError("Input size", bytes.length, limits.maxInputBytes);
+  }
 
   if (bytes.length < 13) throw new GifError("Buffer is too small to be a GIF");
   if (bytes[0] !== 0x47 || bytes[1] !== 0x49 || bytes[2] !== 0x46) {
@@ -99,6 +105,10 @@ export function parseGif(
   const height = readShort(bytes, 8);
   const packed = bytes[10];
   const backgroundColorIndex = bytes[11];
+  const screenPixels = pixelsOf(width, height);
+  if (screenPixels > limits.maxScreenPixels) {
+    throw limitError("Logical screen pixel count", screenPixels, limits.maxScreenPixels, 6);
+  }
 
   let offset = 13;
   let globalColorTable: Uint8Array | null = null;
@@ -120,6 +130,7 @@ export function parseGif(
   let userInput = false;
   let hasPendingControl = false;
   let truncated = true;
+  let totalPixels = 0;
 
   while (offset < bytes.length) {
     const marker = bytes[offset];
@@ -190,6 +201,20 @@ export function parseGif(
     const frameWidth = readShort(bytes, offset + 5);
     const frameHeight = readShort(bytes, offset + 7);
     const framePacked = bytes[offset + 9];
+
+    // Every limit that bounds an allocation is checked here, while parsing,
+    // so nothing has been decoded or allocated for the file yet.
+    if (frames.length >= limits.maxFrames) {
+      throw limitError("Frame count", frames.length + 1, limits.maxFrames, offset);
+    }
+    const framePixels = pixelsOf(frameWidth, frameHeight);
+    if (framePixels > limits.maxFramePixels) {
+      throw limitError("Frame pixel count", framePixels, limits.maxFramePixels, offset);
+    }
+    totalPixels += framePixels;
+    if (totalPixels > limits.maxTotalPixels) {
+      throw limitError("Total frame pixel count", totalPixels, limits.maxTotalPixels, offset);
+    }
     let cursor = offset + 10;
 
     let colorTable = globalColorTable;

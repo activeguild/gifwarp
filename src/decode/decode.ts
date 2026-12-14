@@ -3,6 +3,7 @@ import { collectFrameData, parseGif } from "./parse.js";
 import { deinterlace } from "./deinterlace.js";
 import { lzwDecode } from "./lzw.js";
 import { applyPalette, packPalette } from "./rgba.js";
+import { checkParsedLimits, resolveLimits } from "./limits.js";
 
 /** A parsed GIF together with every frame's decoded pixels. */
 export interface DecodedGif {
@@ -112,12 +113,18 @@ export function isParsed(
   return "frames" in (source as ParsedGif) && "bytes" in (source as ParsedGif);
 }
 
-/** Parses `source` unless it already is a {@link ParsedGif}. */
+/**
+ * Parses `source` unless it already is a {@link ParsedGif}. A parsed GIF was
+ * checked against whatever limits it was parsed with, so it is checked again
+ * only when this call names limits of its own.
+ */
 export function toParsed(
   source: ArrayBuffer | Uint8Array | Uint8ClampedArray | ParsedGif,
   options: ParseOptions = {},
 ): ParsedGif {
-  return isParsed(source) ? source : parseGif(source, options);
+  if (!isParsed(source)) return parseGif(source, options);
+  if (options.limits) checkParsedLimits(source, resolveLimits(options.limits));
+  return source;
 }
 
 function maxPixelCount(frames: readonly RawFrame[]): number {
