@@ -71,6 +71,27 @@ describe("parseGif", () => {
     const copy = bytes.slice();
     expect(parseGif(copy.buffer).frames.length).toBe(1);
   });
+
+  it("reads only the bytes a non-zero byteOffset view covers", () => {
+    const bytes = encodeWithGifenc(16, 16, [gradientFrame(16, 16, 0)]);
+    const padded = new Uint8Array(bytes.length + 64).fill(0xaa);
+    padded.set(bytes, 37);
+    const expected = decodeFrames(bytes)[0];
+
+    const view = padded.subarray(37, 37 + bytes.length);
+    expect(view.byteOffset).toBe(37);
+    const fromView = decodeFrames(view)[0];
+    expect(fromView.pixels).toEqual(expected.pixels);
+    expect(fromView.rgba).toEqual(expected.rgba);
+    expect(parseGif(view).bytes.length).toBe(bytes.length);
+
+    const clamped = new Uint8ClampedArray(padded.buffer, 37, bytes.length);
+    const parsed = parseGif(clamped);
+    expect(parsed.bytes.byteOffset).toBe(37);
+    expect(parsed.bytes.length).toBe(bytes.length);
+    expect(decodeFrames(clamped)[0].pixels).toEqual(expected.pixels);
+    expect(readGifInfo(clamped).frameCount).toBe(1);
+  });
 });
 
 describe("decodeFrames", () => {

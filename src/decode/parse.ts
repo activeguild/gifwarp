@@ -40,6 +40,19 @@ function readSubBlockText(bytes: Uint8Array, offset: number): [string, number] {
 }
 
 /**
+ * Views the input as bytes without copying. Typed-array views keep their own
+ * `byteOffset` and `byteLength`, so a `subarray()` is read as itself rather
+ * than as the whole backing buffer.
+ */
+function toBytes(source: ArrayBuffer | Uint8Array | Uint8ClampedArray): Uint8Array {
+  if (source instanceof Uint8Array) return source;
+  if (ArrayBuffer.isView(source)) {
+    return new Uint8Array(source.buffer, source.byteOffset, source.byteLength);
+  }
+  return new Uint8Array(source);
+}
+
+/**
  * Reads a GIF's structure without decompressing any pixels. Frames keep byte
  * ranges into `source`, so the returned object stays cheap no matter how many
  * frames the file has; nothing is decoded until a decode function asks for it.
@@ -47,10 +60,7 @@ function readSubBlockText(bytes: Uint8Array, offset: number): [string, number] {
  * @throws {GifError} when the header is missing or a block is truncated.
  */
 export function parseGif(source: ArrayBuffer | Uint8Array | Uint8ClampedArray): ParsedGif {
-  const bytes =
-    source instanceof Uint8Array
-      ? source
-      : new Uint8Array(source instanceof ArrayBuffer ? source : source.buffer, 0, source.byteLength);
+  const bytes = toBytes(source);
 
   if (bytes.length < 13) throw new GifError("Buffer is too small to be a GIF");
   if (bytes[0] !== 0x47 || bytes[1] !== 0x49 || bytes[2] !== 0x46) {
