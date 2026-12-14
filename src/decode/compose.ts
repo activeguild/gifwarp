@@ -4,6 +4,41 @@ import { decodeFrameIterator } from "./decode.js";
 import { parseGif } from "./parse.js";
 import { LITTLE_ENDIAN, packPalette } from "./rgba.js";
 
+/** The part of a frame that lands on the screen, in both coordinate systems. */
+interface Region {
+  /** Screen column and row of the region's top-left corner. */
+  left: number;
+  top: number;
+  /** Column and row inside the frame that map onto `left`, `top`. */
+  sourceX: number;
+  sourceY: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Clips a frame rectangle against a `screenWidth` by `screenHeight` screen.
+ * Offsets may be negative and the frame may overhang any edge, or miss the
+ * screen entirely, in which case the region is empty.
+ */
+function clipToScreen(
+  left: number,
+  top: number,
+  width: number,
+  height: number,
+  screenWidth: number,
+  screenHeight: number,
+): Region {
+  const x0 = Math.max(0, left);
+  const y0 = Math.max(0, top);
+  const x1 = Math.min(screenWidth, left + width);
+  const y1 = Math.min(screenHeight, top + height);
+  if (x1 <= x0 || y1 <= y0) {
+    return { left: 0, top: 0, sourceX: 0, sourceY: 0, width: 0, height: 0 };
+  }
+  return { left: x0, top: y0, sourceX: x0 - left, sourceY: y0 - top, width: x1 - x0, height: y1 - y0 };
+}
+
 /**
  * Draws decoded frames onto a logical screen, applying GIF's disposal rules.
  *
@@ -28,7 +63,7 @@ export class GifCompositor {
   private readonly canvas: Uint32Array;
   private readonly palette = new Uint32Array(256);
   private saved: Uint32Array | null = null;
-  private pending: { left: number; top: number; width: number; height: number } | null = null;
+  private pending: Region | null = null;
   private pendingDisposal = Disposal.None as number;
   private background = 0;
 
@@ -66,7 +101,8 @@ export class GifCompositor {
   render(frame: DecodedFrame): Uint8ClampedArray {
     const { canvas, width } = this;
 
-    // Apply the *previous* frame's disposal before drawing this one.
+    // Apply the *previous* frame's disposal before drawing this one. Only the
+    // clipped rectangle was drawn, so only it needs restoring.
     if (this.pending) {
       const region = this.pending;
       if (this.pendingDisposal === Disposal.RestoreBackground) {
@@ -76,14 +112,36 @@ export class GifCompositor {
           canvas.fill(fill, start, start + region.width);
         }
       } else if (this.pendingDisposal === Disposal.RestorePrevious && this.saved) {
-        canvas.set(this.saved);
+        const saved = this.saved;
+        for (let y = 0; y < region.height; y++) {
+          canvas.set(
+            saved.subarray(y * region.width, (y + 1) * region.width),
+            (region.top + y) * width + region.left,
+          );
+        }
       }
       this.pending = null;
     }
 
+    // Clip against the logical screen: frames may overhang any edge.
+    const region = clipToScreen(
+      frame.left,
+      frame.top,
+      frame.width,
+      frame.height,
+      this.width,
+      this.height,
+    );
+    const drawWidth = region.width;
+    const drawHeight = region.height;
+
     if (frame.disposal === Disposal.RestorePrevious) {
-      if (!this.saved) this.saved = new Uint32Array(canvas.length);
-      this.saved.set(canvas);
+      const size = drawWidth * drawHeight;
+      if (!this.saved || this.saved.length < size) this.saved = new Uint32Array(size);
+      for (let y = 0; y < drawHeight; y++) {
+        const start = (region.top + y) * width + region.left;
+        this.saved.set(canvas.subarray(start, start + drawWidth), y * drawWidth);
+      }
     }
 
     const palette = packPalette(frame.colorTable, frame.transparentIndex, this.palette);
@@ -91,21 +149,17 @@ export class GifCompositor {
     const transparent = frame.transparentIndex;
     const frameWidth = frame.width;
 
-    // Clip against the logical screen: frames are allowed to overhang it.
-    const drawWidth = Math.min(frameWidth, this.width - frame.left);
-    const drawHeight = Math.min(frame.height, this.height - frame.top);
-
     if (drawWidth > 0 && drawHeight > 0) {
       if (transparent < 0) {
         for (let y = 0; y < drawHeight; y++) {
-          let source = y * frameWidth;
-          let target = (frame.top + y) * width + frame.left;
+          let source = (region.sourceY + y) * frameWidth + region.sourceX;
+          let target = (region.top + y) * width + region.left;
           for (let x = 0; x < drawWidth; x++) canvas[target++] = palette[pixels[source++]];
         }
       } else {
         for (let y = 0; y < drawHeight; y++) {
-          let source = y * frameWidth;
-          let target = (frame.top + y) * width + frame.left;
+          let source = (region.sourceY + y) * frameWidth + region.sourceX;
+          let target = (region.top + y) * width + region.left;
           for (let x = 0; x < drawWidth; x++, source++, target++) {
             const index = pixels[source];
             if (index !== transparent) canvas[target] = palette[index];
@@ -114,12 +168,7 @@ export class GifCompositor {
       }
     }
 
-    this.pending = {
-      left: Math.max(0, Math.min(frame.left, this.width)),
-      top: Math.max(0, Math.min(frame.top, this.height)),
-      width: Math.max(0, drawWidth),
-      height: Math.max(0, drawHeight),
-    };
+    this.pending = region;
     this.pendingDisposal = frame.disposal;
 
     return this.rgba;

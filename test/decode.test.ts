@@ -380,3 +380,122 @@ describe("decodeGif", () => {
     expect(gif.loopCount).toBe(0);
   });
 });
+
+describe("GifCompositor clipping", () => {
+  const screenWidth = 6;
+  const screenHeight = 5;
+  // Entry i is (i, 255 - i, i * 7), so every index renders to a distinct color.
+  const colorTable = new Uint8Array(256 * 3);
+  for (let i = 0; i < 256; i++) colorTable.set([i, 255 - i, (i * 7) & 0xff], i * 3);
+
+  interface Case {
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+    disposal: (typeof Disposal)[keyof typeof Disposal];
+    transparentIndex?: number;
+  }
+
+  function frameFor(spec: Case, index: number) {
+    const pixels = new Uint8Array(spec.width * spec.height);
+    for (let i = 0; i < pixels.length; i++) pixels[i] = (index * 50 + i + 1) & 0xff;
+    return {
+      ...spec,
+      transparentIndex: spec.transparentIndex ?? -1,
+      delay: 0,
+      colorTable,
+      pixels,
+      index,
+    };
+  }
+
+  /** Per-pixel reference: obviously correct, and far too slow to ship. */
+  function reference(frames: ReturnType<typeof frameFor>[]): number[][] {
+    const screen = new Array(screenWidth * screenHeight).fill(0);
+    const out: number[][] = [];
+    let pending: { frame: ReturnType<typeof frameFor>; snapshot: number[] } | null = null;
+    const covers = (f: ReturnType<typeof frameFor>, x: number, y: number) =>
+      x - f.left >= 0 && x - f.left < f.width && y - f.top >= 0 && y - f.top < f.height;
+
+    for (const frame of frames) {
+      if (pending) {
+        for (let y = 0; y < screenHeight; y++) {
+          for (let x = 0; x < screenWidth; x++) {
+            if (!covers(pending.frame, x, y)) continue;
+            const i = y * screenWidth + x;
+            if (pending.frame.disposal === Disposal.RestoreBackground) screen[i] = 0;
+            if (pending.frame.disposal === Disposal.RestorePrevious) screen[i] = pending.snapshot[i];
+          }
+        }
+      }
+      const snapshot = screen.slice();
+      for (let y = 0; y < screenHeight; y++) {
+        for (let x = 0; x < screenWidth; x++) {
+          if (!covers(frame, x, y)) continue;
+          const index = frame.pixels[(y - frame.top) * frame.width + (x - frame.left)];
+          if (index === frame.transparentIndex) continue;
+          const c = index * 3;
+          screen[y * screenWidth + x] =
+            (255 << 24) | (colorTable[c + 2] << 16) | (colorTable[c + 1] << 8) | colorTable[c];
+        }
+      }
+      pending = { frame, snapshot };
+      out.push(screen.map((v) => v >>> 0));
+    }
+    return out;
+  }
+
+  function render(specs: Case[]): { actual: number[][]; expected: number[][] } {
+    const base: Case = { left: 0, top: 0, width: screenWidth, height: screenHeight, disposal: Disposal.None };
+    const frames = [base, ...specs].map(frameFor);
+    const compositor = new GifCompositor(screenWidth, screenHeight);
+    const actual = frames.map((frame) => {
+      const rgba = compositor.render(frame);
+      const words: number[] = [];
+      for (let i = 0; i < rgba.length; i += 4) {
+        words.push(((rgba[i + 3] << 24) | (rgba[i + 2] << 16) | (rgba[i + 1] << 8) | rgba[i]) >>> 0);
+      }
+      return words;
+    });
+    return { actual, expected: reference(frames) };
+  }
+
+  const rects: Array<[string, Omit<Case, "disposal">]> = [
+    ["negative left and top", { left: -2, top: -1, width: 4, height: 3 }],
+    ["overhanging right and bottom", { left: 4, top: 3, width: 4, height: 4 }],
+    ["overhanging all four edges", { left: -1, top: -2, width: 9, height: 8 }],
+    ["entirely off screen to the left", { left: -10, top: 0, width: 3, height: 3 }],
+    ["entirely off screen below", { left: 0, top: 9, width: 3, height: 3 }],
+    ["entirely off screen to the right", { left: 6, top: 0, width: 3, height: 3 }],
+  ];
+
+  for (const [name, rect] of rects) {
+    for (const disposal of [Disposal.None, Disposal.RestoreBackground, Disposal.RestorePrevious]) {
+      it(`draws a frame ${name} with disposal ${disposal}`, () => {
+        const follow: Case = { left: 1, top: 1, width: 2, height: 2, disposal: Disposal.None };
+        const { actual, expected } = render([{ ...rect, disposal }, follow]);
+        expect(actual).toEqual(expected);
+      });
+    }
+  }
+
+  it("keeps transparent pixels see-through on a clipped frame", () => {
+    const { actual, expected } = render([
+      { left: -1, top: -1, width: 3, height: 3, disposal: Disposal.RestorePrevious, transparentIndex: 52 },
+      { left: 5, top: -3, width: 4, height: 5, disposal: Disposal.RestoreBackground, transparentIndex: 103 },
+      { left: 2, top: 2, width: 2, height: 2, disposal: Disposal.None },
+    ]);
+    expect(actual).toEqual(expected);
+  });
+
+  it("chains RestorePrevious across overhanging frames", () => {
+    const { actual, expected } = render([
+      { left: -3, top: 2, width: 5, height: 5, disposal: Disposal.RestorePrevious },
+      { left: 3, top: -2, width: 5, height: 4, disposal: Disposal.RestorePrevious },
+      { left: -1, top: -1, width: 8, height: 7, disposal: Disposal.RestoreBackground },
+      { left: 0, top: 0, width: 1, height: 1, disposal: Disposal.None },
+    ]);
+    expect(actual).toEqual(expected);
+  });
+});
