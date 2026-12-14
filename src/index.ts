@@ -31,6 +31,7 @@ export type {
   EncodeInput,
   EncodeOptions,
   FrameSource,
+  ParseOptions,
   ParsedGif,
   RawFrame,
 } from "./types.js";

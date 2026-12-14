@@ -1,7 +1,6 @@
 import { Disposal } from "../types.js";
-import type { ComposedFrame, DecodedFrame, ParsedGif } from "../types.js";
-import { decodeFrameIterator } from "./decode.js";
-import { parseGif } from "./parse.js";
+import type { ComposedFrame, DecodedFrame, ParseOptions, ParsedGif } from "../types.js";
+import { decodeFrameIterator, toParsed } from "./decode.js";
 import { LITTLE_ENDIAN, packPalette } from "./rgba.js";
 
 /** The part of a frame that lands on the screen, in both coordinate systems. */
@@ -183,12 +182,9 @@ export class GifCompositor {
  */
 export function* composeFrameIterator(
   source: ArrayBuffer | Uint8Array | Uint8ClampedArray | ParsedGif,
-  options: { copy?: boolean } = {},
+  options: ParseOptions & { copy?: boolean } = {},
 ): Generator<ComposedFrame, void, undefined> {
-  const parsed =
-    "frames" in (source as ParsedGif) && "bytes" in (source as ParsedGif)
-      ? (source as ParsedGif)
-      : parseGif(source as ArrayBuffer | Uint8Array);
+  const parsed = toParsed(source, options);
 
   const compositor = new GifCompositor(parsed.width, parsed.height);
   for (const frame of decodeFrameIterator(parsed, { rgba: false, reuseBuffers: true })) {
@@ -206,6 +202,7 @@ export function* composeFrameIterator(
 /** Composites every frame onto the logical screen and returns them all. */
 export function composeFrames(
   source: ArrayBuffer | Uint8Array | Uint8ClampedArray | ParsedGif,
+  options: ParseOptions = {},
 ): ComposedFrame[] {
-  return [...composeFrameIterator(source, { copy: true })];
+  return [...composeFrameIterator(source, { ...options, copy: true })];
 }

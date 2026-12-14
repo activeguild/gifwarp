@@ -1,5 +1,5 @@
 import { GifError } from "../internal/errors.js";
-import type { DisposalMethod, ParsedGif, RawFrame } from "../types.js";
+import type { DisposalMethod, ParseOptions, ParsedGif, RawFrame } from "../types.js";
 
 const EXTENSION = 0x21;
 const IMAGE_DESCRIPTOR = 0x2c;
@@ -14,6 +14,17 @@ function readShort(bytes: Uint8Array, offset: number): number {
   return bytes[offset] | (bytes[offset + 1] << 8);
 }
 
+/** Size in bytes of a Graphics Control Extension's single data block. */
+const GRAPHICS_CONTROL_SIZE = 4;
+/** LZW minimum code sizes the GIF specification allows. */
+const MIN_LZW_CODE_SIZE = 2;
+const MAX_LZW_CODE_SIZE = 8;
+
+/** Throws unless `count` bytes starting at `offset` are inside the buffer. */
+function need(bytes: Uint8Array, offset: number, count: number, what: string): void {
+  if (offset + count > bytes.length) throw new GifError(`Truncated ${what}`, offset);
+}
+
 /**
  * Walks the sub-block chain starting at `offset` and returns the offset just
  * past its terminating zero byte. The chain itself is not copied.
@@ -22,6 +33,7 @@ function skipSubBlocks(bytes: Uint8Array, offset: number): number {
   while (offset < bytes.length) {
     const size = bytes[offset];
     if (size === 0) return offset + 1;
+    if (offset + 1 + size > bytes.length) throw new GifError("Truncated sub-block", offset);
     offset += size + 1;
   }
   throw new GifError("Unterminated sub-block chain", offset);
@@ -57,10 +69,22 @@ function toBytes(source: ArrayBuffer | Uint8Array | Uint8ClampedArray): Uint8Arr
  * ranges into `source`, so the returned object stays cheap no matter how many
  * frames the file has; nothing is decoded until a decode function asks for it.
  *
- * @throws {GifError} when the header is missing or a block is truncated.
+ * Two kinds of damage are told apart. A file that simply stops early — inside
+ * a frame's image data, or before the trailer — is common in the wild and is
+ * accepted by default: the frame is kept with {@link RawFrame.truncated} set
+ * and decodes as far as its data goes. A file whose structure is wrong (bad
+ * header, wrong block sizes, out-of-range LZW code size, a header or table cut
+ * short) always throws.
+ *
+ * @throws {GifError} when the structure is invalid, or when it is truncated
+ *   and `allowTruncated` is `false`.
  */
-export function parseGif(source: ArrayBuffer | Uint8Array | Uint8ClampedArray): ParsedGif {
+export function parseGif(
+  source: ArrayBuffer | Uint8Array | Uint8ClampedArray,
+  options: ParseOptions = {},
+): ParsedGif {
   const bytes = toBytes(source);
+  const allowTruncated = options.allowTruncated !== false;
 
   if (bytes.length < 13) throw new GifError("Buffer is too small to be a GIF");
   if (bytes[0] !== 0x47 || bytes[1] !== 0x49 || bytes[2] !== 0x46) {
@@ -68,6 +92,9 @@ export function parseGif(source: ArrayBuffer | Uint8Array | Uint8ClampedArray): 
   }
 
   const version = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]);
+  if (version !== "GIF87a" && version !== "GIF89a") {
+    throw new GifError(`Unsupported GIF version ${JSON.stringify(version)}`, 3);
+  }
   const width = readShort(bytes, 6);
   const height = readShort(bytes, 8);
   const packed = bytes[10];
@@ -92,18 +119,30 @@ export function parseGif(source: ArrayBuffer | Uint8Array | Uint8ClampedArray): 
   let transparentIndex = -1;
   let userInput = false;
   let hasPendingControl = false;
+  let truncated = true;
 
   while (offset < bytes.length) {
     const marker = bytes[offset];
 
-    if (marker === TRAILER) break;
+    if (marker === TRAILER) {
+      truncated = false;
+      break;
+    }
 
     if (marker === EXTENSION) {
+      need(bytes, offset, 3, "extension block");
       const label = bytes[offset + 1];
       let cursor = offset + 2;
 
       if (label === GRAPHICS_CONTROL) {
         const blockSize = bytes[cursor];
+        if (blockSize !== GRAPHICS_CONTROL_SIZE) {
+          throw new GifError(
+            `Graphics control extension has block size ${blockSize}, expected ${GRAPHICS_CONTROL_SIZE}`,
+            cursor,
+          );
+        }
+        need(bytes, cursor, 1 + blockSize, "graphics control extension");
         const flags = bytes[cursor + 1];
         disposal = ((flags >> 2) & 0x07) as DisposalMethod;
         userInput = (flags & 0x02) !== 0;
@@ -113,6 +152,7 @@ export function parseGif(source: ArrayBuffer | Uint8Array | Uint8ClampedArray): 
         cursor = skipSubBlocks(bytes, cursor + 1 + blockSize);
       } else if (label === APPLICATION) {
         const blockSize = bytes[cursor];
+        need(bytes, cursor, 1 + blockSize, "application extension");
         let identifier = "";
         for (let i = cursor + 1; i < cursor + 1 + blockSize && i < bytes.length; i++) {
           identifier += String.fromCharCode(bytes[i]);
@@ -120,7 +160,7 @@ export function parseGif(source: ArrayBuffer | Uint8Array | Uint8ClampedArray): 
         const dataStart = cursor + 1 + blockSize;
         // NETSCAPE2.0 and the near-identical ANIMEXTS1.0 both carry loop counts.
         if (identifier === "NETSCAPE2.0" || identifier === "ANIMEXTS1.0") {
-          if (bytes[dataStart] >= 3 && bytes[dataStart + 1] === 1) {
+          if (dataStart + 4 <= bytes.length && bytes[dataStart] >= 3 && bytes[dataStart + 1] === 1) {
             loopCount = readShort(bytes, dataStart + 2);
           }
         }
@@ -130,6 +170,7 @@ export function parseGif(source: ArrayBuffer | Uint8Array | Uint8ClampedArray): 
         comments.push(text);
         cursor = next;
       } else if (label === PLAIN_TEXT) {
+        need(bytes, cursor, 1 + bytes[cursor], "plain text extension");
         cursor = skipSubBlocks(bytes, cursor + 1 + bytes[cursor]);
       } else {
         cursor = skipSubBlocks(bytes, cursor);
@@ -143,6 +184,7 @@ export function parseGif(source: ArrayBuffer | Uint8Array | Uint8ClampedArray): 
       throw new GifError(`Unexpected block marker 0x${marker.toString(16)}`, offset);
     }
 
+    need(bytes, offset, 10, "image descriptor");
     const left = readShort(bytes, offset + 1);
     const top = readShort(bytes, offset + 3);
     const frameWidth = readShort(bytes, offset + 5);
@@ -159,9 +201,13 @@ export function parseGif(source: ArrayBuffer | Uint8Array | Uint8ClampedArray): 
       cursor += size;
     }
 
+    need(bytes, cursor, 1, "image data");
     const lzwMinCodeSize = bytes[cursor++];
-    if (lzwMinCodeSize < 2 || lzwMinCodeSize > 11) {
-      throw new GifError(`Invalid LZW minimum code size ${lzwMinCodeSize}`, cursor - 1);
+    if (lzwMinCodeSize < MIN_LZW_CODE_SIZE || lzwMinCodeSize > MAX_LZW_CODE_SIZE) {
+      throw new GifError(
+        `Invalid LZW minimum code size ${lzwMinCodeSize}, expected ${MIN_LZW_CODE_SIZE} to ${MAX_LZW_CODE_SIZE}`,
+        cursor - 1,
+      );
     }
 
     // Record where each sub-block's payload lives instead of copying it now, so
@@ -169,18 +215,29 @@ export function parseGif(source: ArrayBuffer | Uint8Array | Uint8ClampedArray): 
     const dataStart = cursor;
     const ranges: number[] = [];
     let dataLength = 0;
+    let terminated = false;
     while (cursor < bytes.length) {
       const size = bytes[cursor];
       if (size === 0) {
         cursor += 1;
+        terminated = true;
         break;
       }
       const start = cursor + 1;
-      const end = start + size;
-      if (end > bytes.length) throw new GifError("Truncated image data sub-block", cursor);
-      ranges.push(start, end);
-      dataLength += size;
+      let end = start + size;
+      if (end > bytes.length) {
+        // The file stops inside this sub-block: keep what is there.
+        if (!allowTruncated) throw new GifError("Truncated image data sub-block", cursor);
+        end = bytes.length;
+      }
+      if (end > start) {
+        ranges.push(start, end);
+        dataLength += end - start;
+      }
       cursor = end;
+    }
+    if (!terminated && !allowTruncated) {
+      throw new GifError("Image data ends without its terminating sub-block", cursor);
     }
 
     frames.push({
@@ -199,6 +256,7 @@ export function parseGif(source: ArrayBuffer | Uint8Array | Uint8ClampedArray): 
       dataStart,
       dataRanges: Int32Array.from(ranges),
       dataLength,
+      truncated: !terminated,
     });
 
     delay = 0;
@@ -207,6 +265,10 @@ export function parseGif(source: ArrayBuffer | Uint8Array | Uint8ClampedArray): 
     userInput = false;
     hasPendingControl = false;
     offset = cursor;
+  }
+
+  if (truncated && !allowTruncated) {
+    throw new GifError("File ends before its trailer", offset);
   }
 
   return {
@@ -219,6 +281,7 @@ export function parseGif(source: ArrayBuffer | Uint8Array | Uint8ClampedArray): 
     loopCount,
     frames,
     comments,
+    truncated,
   };
 }
 
@@ -228,6 +291,7 @@ export function parseGif(source: ArrayBuffer | Uint8Array | Uint8ClampedArray): 
  */
 export function collectFrameData(bytes: Uint8Array, frame: RawFrame): Uint8Array {
   const ranges = frame.dataRanges;
+  if (ranges.length === 0) return new Uint8Array(0);
   if (ranges.length === 2) return bytes.subarray(ranges[0], ranges[1]);
   const out = new Uint8Array(frame.dataLength);
   let offset = 0;

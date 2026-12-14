@@ -1,4 +1,4 @@
-import type { DecodeOptions, DecodedFrame, ParsedGif, RawFrame } from "../types.js";
+import type { DecodeOptions, DecodedFrame, ParseOptions, ParsedGif, RawFrame } from "../types.js";
 import { collectFrameData, parseGif } from "./parse.js";
 import { deinterlace } from "./deinterlace.js";
 import { lzwDecode } from "./lzw.js";
@@ -105,10 +105,19 @@ function decodeRaw(
   };
 }
 
-function toParsed(source: ArrayBuffer | Uint8Array | Uint8ClampedArray | ParsedGif): ParsedGif {
-  return "frames" in (source as ParsedGif) && "bytes" in (source as ParsedGif)
-    ? (source as ParsedGif)
-    : parseGif(source as ArrayBuffer | Uint8Array);
+/** Whether `source` is already the result of {@link parseGif}. */
+export function isParsed(
+  source: ArrayBuffer | Uint8Array | Uint8ClampedArray | ParsedGif,
+): source is ParsedGif {
+  return "frames" in (source as ParsedGif) && "bytes" in (source as ParsedGif);
+}
+
+/** Parses `source` unless it already is a {@link ParsedGif}. */
+export function toParsed(
+  source: ArrayBuffer | Uint8Array | Uint8ClampedArray | ParsedGif,
+  options: ParseOptions = {},
+): ParsedGif {
+  return isParsed(source) ? source : parseGif(source, options);
 }
 
 function maxPixelCount(frames: readonly RawFrame[]): number {
@@ -131,7 +140,7 @@ export function decodeFrames(
   source: ArrayBuffer | Uint8Array | Uint8ClampedArray | ParsedGif,
   options: DecodeOptions = {},
 ): DecodedFrame[] {
-  const parsed = toParsed(source);
+  const parsed = toParsed(source, options);
   const wantRgba = options.rgba !== false;
   const scratch: Scratch = { palette: new Uint32Array(256) };
   const frames: DecodedFrame[] = new Array(parsed.frames.length);
@@ -154,7 +163,7 @@ export function* decodeFrameIterator(
   source: ArrayBuffer | Uint8Array | Uint8ClampedArray | ParsedGif,
   options: DecodeOptions = {},
 ): Generator<DecodedFrame, void, undefined> {
-  const parsed = toParsed(source);
+  const parsed = toParsed(source, options);
   const wantRgba = options.rgba !== false;
   const reuse = options.reuseBuffers === true;
   const scratch: Scratch = { palette: new Uint32Array(256) };
@@ -176,7 +185,7 @@ export function decodeGif(
   source: ArrayBuffer | Uint8Array | Uint8ClampedArray,
   options: DecodeOptions = {},
 ): DecodedGif {
-  const parsed = parseGif(source);
+  const parsed = parseGif(source, options);
   return {
     version: parsed.version,
     width: parsed.width,
@@ -193,7 +202,10 @@ export function decodeGif(
  * Reads just the header and block structure: dimensions, frame count, total
  * duration and loop count, without decompressing a single pixel.
  */
-export function readGifInfo(source: ArrayBuffer | Uint8Array | Uint8ClampedArray): {
+export function readGifInfo(
+  source: ArrayBuffer | Uint8Array | Uint8ClampedArray,
+  options: ParseOptions = {},
+): {
   version: string;
   width: number;
   height: number;
@@ -203,7 +215,7 @@ export function readGifInfo(source: ArrayBuffer | Uint8Array | Uint8ClampedArray
   hasTransparency: boolean;
   isAnimated: boolean;
 } {
-  const parsed = parseGif(source);
+  const parsed = parseGif(source, options);
   let duration = 0;
   let hasTransparency = false;
   for (const frame of parsed.frames) {

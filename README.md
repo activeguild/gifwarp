@@ -180,7 +180,10 @@ Exported because they are useful on their own: `lzwDecode`, `lzwEncode`, `deinte
 
 ### Errors
 
-Anything malformed throws `GifError`, which carries the byte `offset` the parser reached. Truncated LZW data does not throw — the frame is decoded as far as it goes, since partial GIFs are common in the wild.
+Anything malformed throws `GifError`, which carries the byte `offset` the parser reached. The parser tells two kinds of damage apart:
+
+- **Invalid structure always throws**: a header other than `GIF87a` / `GIF89a`, a Graphics Control Extension whose block size is not 4, an LZW minimum code size outside 2–8, an unknown block marker, or a header, descriptor, color table or extension cut short.
+- **A file that just stops early is accepted** by default, since partial GIFs are common in the wild. If it ends inside a frame's image data, that frame gets `truncated: true` and is decoded as far as its data goes; if it ends before the trailer byte, the parsed GIF gets `truncated: true`. Truncated LZW data inside a complete file is likewise decoded as far as it goes. Pass `allowTruncated: false` (to `parseGif`, the decode functions, `readGifInfo` or `composeFrames`) to throw instead.
 
 ## Correctness
 

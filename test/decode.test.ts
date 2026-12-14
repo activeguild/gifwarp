@@ -499,3 +499,120 @@ describe("GifCompositor clipping", () => {
     expect(actual).toEqual(expected);
   });
 });
+
+describe("structure validation", () => {
+  const palette = [
+    [0, 0, 0],
+    [255, 0, 0],
+    [0, 255, 0],
+    [0, 0, 255],
+  ];
+  const indices = new Uint8Array(16 * 16);
+  for (let i = 0; i < indices.length; i++) indices[i] = (i * 7) % 4;
+
+  function sample(transparentIndex?: number): Uint8Array {
+    return buildRawGif({ width: 16, height: 16, palette, indices, transparentIndex });
+  }
+
+  /** Offset of the image descriptor's LZW minimum code size byte. */
+  function lzwSizeOffset(bytes: Uint8Array): number {
+    const descriptor = bytes.indexOf(0x2c, 13 + 3 * 4);
+    return descriptor + 10;
+  }
+
+  it("accepts GIF87a and GIF89a headers", () => {
+    const gif89 = sample();
+    const gif87 = gif89.slice();
+    gif87[4] = 0x37;
+    expect(parseGif(gif89).version).toBe("GIF89a");
+    expect(parseGif(gif87).version).toBe("GIF87a");
+    expect(decodeFrames(gif87)[0].pixels).toEqual(indices);
+  });
+
+  it("rejects unknown GIF versions", () => {
+    for (const version of ["GIF88a", "GIF89b", "GIF8\0\0"]) {
+      const bytes = sample();
+      for (let i = 0; i < 6; i++) bytes[i] = version.charCodeAt(i);
+      expect(() => parseGif(bytes)).toThrow(GifError);
+      expect(() => parseGif(bytes)).toThrow(/version/);
+    }
+  });
+
+  it("rejects a graphics control extension whose block size is not 4", () => {
+    const bytes = sample(1);
+    const gce = bytes.findIndex((value, i) => value === 0x21 && bytes[i + 1] === 0xf9);
+    expect(bytes[gce + 2]).toBe(4);
+    for (const size of [0, 3, 5]) {
+      const broken = bytes.slice();
+      broken[gce + 2] = size;
+      expect(() => parseGif(broken)).toThrow(/block size/);
+    }
+  });
+
+  it("rejects LZW minimum code sizes outside 2 to 8", () => {
+    const bytes = sample();
+    const at = lzwSizeOffset(bytes);
+    expect(bytes[at]).toBe(2);
+    for (const size of [0, 1, 9, 11, 12]) {
+      const broken = bytes.slice();
+      broken[at] = size;
+      expect(() => parseGif(broken)).toThrow(GifError);
+      expect(() => parseGif(broken)).toThrow(/LZW minimum code size/);
+    }
+    const eight = bytes.slice();
+    eight[at] = 8;
+    expect(() => parseGif(eight)).not.toThrow();
+  });
+
+  it("flags a frame whose image data has no terminating sub-block", () => {
+    const bytes = sample();
+    expect(Array.from(bytes.subarray(-2))).toEqual([0, 0x3b]);
+    const cut = bytes.subarray(0, bytes.length - 2);
+
+    const parsed = parseGif(cut);
+    expect(parsed.frames[0].truncated).toBe(true);
+    expect(parsed.truncated).toBe(true);
+    // Every LZW byte is still there, so the frame decodes in full.
+    expect(decodeFrames(cut)[0].pixels).toEqual(indices);
+
+    expect(() => parseGif(cut, { allowTruncated: false })).toThrow(/terminating sub-block/);
+    expect(() => decodeFrames(cut, { allowTruncated: false })).toThrow(GifError);
+  });
+
+  it("decodes a frame cut off inside a sub-block as far as it goes", () => {
+    const bytes = sample();
+    const cut = bytes.subarray(0, bytes.length - 6);
+    const parsed = parseGif(cut);
+    expect(parsed.frames[0].truncated).toBe(true);
+    const [frame] = decodeFrames(cut);
+    expect(frame.pixels.length).toBe(indices.length);
+    expect(Array.from(frame.pixels.subarray(0, 32))).toEqual(Array.from(indices.subarray(0, 32)));
+
+    expect(() => parseGif(cut, { allowTruncated: false })).toThrow(/Truncated image data/);
+  });
+
+  it("reports a well-formed file as not truncated", () => {
+    const parsed = parseGif(sample(1));
+    expect(parsed.truncated).toBe(false);
+    expect(parsed.frames[0].truncated).toBe(false);
+    expect(() => parseGif(sample(1), { allowTruncated: false })).not.toThrow();
+  });
+
+  it("treats a missing trailer as truncation only", () => {
+    const bytes = sample();
+    const noTrailer = bytes.subarray(0, bytes.length - 1);
+    const parsed = parseGif(noTrailer);
+    expect(parsed.truncated).toBe(true);
+    expect(parsed.frames[0].truncated).toBe(false);
+    expect(() => parseGif(noTrailer, { allowTruncated: false })).toThrow(/trailer/);
+  });
+
+  it("throws on headers and descriptors cut short, whatever allowTruncated says", () => {
+    const bytes = sample(1);
+    const descriptor = bytes.indexOf(0x2c, 13 + 3 * 4);
+    const gce = bytes.findIndex((value, i) => value === 0x21 && bytes[i + 1] === 0xf9);
+    for (const end of [descriptor + 4, descriptor + 10, gce + 4, 13 + 5]) {
+      expect(() => parseGif(bytes.subarray(0, end)), `cut at ${end}`).toThrow(GifError);
+    }
+  });
+});

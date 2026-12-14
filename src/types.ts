@@ -44,6 +44,12 @@ export interface RawFrame {
   readonly dataRanges: Int32Array;
   /** Total number of LZW payload bytes across every sub-block. */
   readonly dataLength: number;
+  /**
+   * Whether the file ended inside this frame's image data, before its
+   * terminating zero-length sub-block. The frame still decodes as far as its
+   * data goes; the rest of its pixels are left at index 0.
+   */
+  readonly truncated: boolean;
 }
 
 /** The structure of a GIF file, without any pixel data decoded. */
@@ -66,6 +72,20 @@ export interface ParsedGif {
   readonly frames: RawFrame[];
   /** Contents of any comment extension blocks. */
   readonly comments: string[];
+  /** Whether the file ended before its trailer byte. */
+  readonly truncated: boolean;
+}
+
+/** Options for {@link parseGif}, and for every function that parses a buffer. */
+export interface ParseOptions {
+  /**
+   * Accept a file that stops early — partway through a frame's image data or
+   * before the trailer — and decode what is there. Defaults to `true`, since
+   * cut-off GIFs are common. With `false` such a file throws a `GifError`.
+   *
+   * Files whose structure is invalid throw either way.
+   */
+  allowTruncated?: boolean;
 }
 
 /** A frame with its pixels decoded. */
@@ -99,7 +119,7 @@ export interface DecodedFrame {
 }
 
 /** Options for {@link decodeFrames} and {@link decodeFrameIterator}. */
-export interface DecodeOptions {
+export interface DecodeOptions extends ParseOptions {
   /**
    * Also produce {@link DecodedFrame.rgba} for each frame. Defaults to `true`.
    * Turn it off when you only need palette indices, or when you are going to
