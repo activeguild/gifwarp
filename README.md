@@ -90,7 +90,7 @@ const gif = encoder.finish();
 | `dither` | `false` | `"floyd-steinberg"`, `"atkinson"` or `"ordered"`. Trades banding for noise; costs size. |
 | `optimize` | `true` | Crop frames to what changed. Ignored when the animation uses transparency. |
 | `loop` | `0` | `0` loops forever, `-1` writes no loop block. |
-| `fixedPalette` | — | Supply your own palette and skip quantization entirely. |
+| `fixedPalette` | — | Supply your own palette (packed RGB, 1–256 colors) and skip quantization entirely. |
 | `transparent` | auto | Whether the animation carries real transparency. See below. |
 
 ### Transparency
@@ -101,6 +101,8 @@ GIF has one fully transparent color and no way to make an already-painted pixel 
 - `GifEncoder` cannot look ahead, so it infers it from the first frame. Pass `transparent: true` explicitly if a later frame is the one that needs it.
 
 With transparency on, each frame is written full-size with `Disposal.RestoreBackground` and `optimize` has no effect.
+
+The transparent color takes the first free palette slot. A palette that already has 256 colors has no free slot, so a frame that needs transparency gives up entry 255: opaque pixels are mapped onto the other 255 entries and never onto the transparent one. Without transparency all 256 entries are used.
 
 ## Benchmarks
 

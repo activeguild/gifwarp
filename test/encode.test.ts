@@ -330,3 +330,120 @@ describe("GifEncoder", () => {
     expect(parsed.frames[0].disposal).toBe(Disposal.RestoreBackground);
   });
 });
+
+describe("transparent palette slot", () => {
+  const width = 32;
+  const height = 16;
+
+  /** 256 distinct colors, far enough apart that each maps to itself. */
+  function fullPalette(): Uint8Array {
+    const palette = new Uint8Array(256 * 3);
+    for (let i = 0; i < 256; i++) {
+      palette[i * 3] = i;
+      palette[i * 3 + 1] = 255 - i;
+      palette[i * 3 + 2] = (i * 37) & 0xff;
+    }
+    return palette;
+  }
+
+  /** One pixel per palette entry, with every 7th pixel made transparent. */
+  function imageUsing(palette: Uint8Array, withHoles: boolean): Uint8ClampedArray {
+    const rgba = new Uint8ClampedArray(width * height * 4);
+    for (let i = 0; i < width * height; i++) {
+      const c = (i % 256) * 3;
+      rgba[i * 4] = palette[c];
+      rgba[i * 4 + 1] = palette[c + 1];
+      rgba[i * 4 + 2] = palette[c + 2];
+      rgba[i * 4 + 3] = withHoles && i % 7 === 3 ? 0 : 255;
+    }
+    return rgba;
+  }
+
+  function expectAlphaPreserved(source: Uint8ClampedArray, rendered: Uint8ClampedArray): void {
+    for (let i = 0; i < width * height; i++) {
+      expect(rendered[i * 4 + 3], `alpha of pixel ${i}`).toBe(source[i * 4 + 3] === 0 ? 0 : 255);
+    }
+  }
+
+  it("never maps an opaque color onto index 255 of a full fixed palette", () => {
+    const palette = fullPalette();
+    const rgba = imageUsing(palette, true);
+    const bytes = encodeGif({ width, height, fixedPalette: palette, frames: [{ data: rgba }] });
+
+    const [frame] = decodeFrames(bytes);
+    expect(frame.transparentIndex).toBe(255);
+    for (let i = 0; i < width * height; i++) {
+      if (rgba[i * 4 + 3] !== 0) expect(frame.pixels[i]).not.toBe(255);
+      else expect(frame.pixels[i]).toBe(255);
+    }
+    expectAlphaPreserved(rgba, composeFrames(bytes)[0].rgba);
+  });
+
+  it("never maps an opaque color onto index 255 of a full frame palette", () => {
+    const palette = fullPalette();
+    const rgba = imageUsing(palette, true);
+    const encoder = new GifEncoder({ width, height, transparent: true });
+    encoder.addFrame(rgba, { palette });
+    const bytes = encoder.finish();
+
+    const [frame] = decodeFrames(bytes);
+    expect(frame.transparentIndex).toBe(255);
+    for (let i = 0; i < width * height; i++) {
+      if (rgba[i * 4 + 3] !== 0) expect(frame.pixels[i]).not.toBe(255);
+    }
+    expectAlphaPreserved(rgba, composeFrames(bytes)[0].rgba);
+  });
+
+  it("keeps changed pixels visible when a 256-color global palette later needs a transparent slot", () => {
+    // 256 well separated colors quantize to a full 256-entry palette.
+    const first = imageUsing(fullPalette(), false);
+    // Every pixel changes, so the second frame is an optimized patch that
+    // needs the transparent slot while still using every palette color.
+    const second = shift(first, width, height, 1);
+    const encoder = new GifEncoder({ width, height, palette: "global" });
+    encoder.addFrame(first);
+    encoder.addFrame(second);
+    const bytes = encoder.finish();
+
+    const parsed = parseGif(bytes);
+    expect(parsed.globalColorTable!.length).toBe(256 * 3);
+    const frames = decodeFrames(bytes);
+    expect(frames[1].transparentIndex).toBe(255);
+
+    let changed = 0;
+    for (let i = 0; i < width * height; i++) {
+      const p = i * 4;
+      const same = second.subarray(p, p + 4).every((value, k) => value === first[p + k]);
+      if (!same) {
+        changed++;
+        // A changed pixel written as the transparent index would keep showing
+        // the previous frame's color.
+        expect(frames[1].pixels[i], `pixel ${i}`).not.toBe(255);
+      }
+    }
+    expect(changed).toBe(width * height);
+    const composed = composeFrames(bytes);
+    expect(Array.from(composed[0].rgba)).toEqual(Array.from(first));
+  });
+
+  it("uses all 256 entries of a palette when there is no transparency", () => {
+    const palette = fullPalette();
+    const rgba = imageUsing(palette, false);
+    const bytes = encodeGif({ width, height, fixedPalette: palette, frames: [{ data: rgba }] });
+
+    const [frame] = decodeFrames(bytes);
+    expect(frame.transparentIndex).toBe(-1);
+    expect(new Set(frame.pixels).size).toBe(256);
+    expect(Array.from(composeFrames(bytes)[0].rgba)).toEqual(Array.from(rgba));
+  });
+
+  it("rejects palettes that are empty, ragged or larger than 256 colors", () => {
+    const rgba = new Uint8ClampedArray(4 * 4 * 4);
+    for (const bad of [new Uint8Array(0), new Uint8Array(4), new Uint8Array(257 * 3)]) {
+      expect(() => encodeGif({ width: 4, height: 4, fixedPalette: bad, frames: [{ data: rgba }] }))
+        .toThrow(GifError);
+      expect(() => new GifEncoder({ width: 4, height: 4 }).addFrame(rgba, { palette: bad }))
+        .toThrow(GifError);
+    }
+  });
+});
