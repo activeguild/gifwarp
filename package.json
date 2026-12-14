@@ -1,6 +1,6 @@
 {
   "name": "gifwarp",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "The fastest zero-dependency GIF encoder and decoder for JavaScript. Typed-array fast paths, lazy frame decoding, and full canvas composition.",
   "keywords": [
     "gif",
