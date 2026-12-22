@@ -94,6 +94,24 @@ describe("parseGif", () => {
     expect(decodeFrames(clamped)[0].pixels).toEqual(expected.pixels);
     expect(readGifInfo(clamped).frameCount).toBe(1);
   });
+
+  it("does not carry a graphics control extension past plain text", () => {
+    // GCE -> Plain Text -> Image. The GCE belongs to the Plain Text graphic
+    // rendering block, so the image must retain default control values.
+    const bytes = new Uint8Array([
+      ...Array.from("GIF89a", (char) => char.charCodeAt(0)),
+      1, 0, 1, 0, 0x80, 0, 0,
+      0, 0, 0, 255, 0, 0,
+      0x21, 0xf9, 4, 1, 5, 0, 1, 0,
+      0x21, 0x01, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0,
+      2, 2, 0x44, 1, 0, 0x3b,
+    ]);
+
+    const frame = parseGif(bytes).frames[0];
+    expect(frame.delay).toBe(0);
+    expect(frame.transparentIndex).toBe(-1);
+  });
 });
 
 describe("decodeFrames", () => {
