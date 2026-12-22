@@ -329,6 +329,26 @@ describe("GifEncoder", () => {
     const parsed = parseGif(encoder.finish());
     expect(parsed.frames[0].disposal).toBe(Disposal.RestoreBackground);
   });
+
+  it("does not delta-optimize frames with non-preserving disposal", () => {
+    const red = new Uint8ClampedArray([255, 0, 0, 255, 255, 0, 0, 255]);
+    const blueThenRed = new Uint8ClampedArray([0, 0, 255, 255, 255, 0, 0, 255]);
+    const bytes = encodeGif({
+      width: 2,
+      height: 1,
+      frames: [
+        { data: red },
+        { data: blueThenRed, disposal: Disposal.RestoreBackground },
+        { data: blueThenRed },
+      ],
+    });
+
+    const parsed = parseGif(bytes);
+    expect(parsed.frames[1].width).toBe(2);
+    expect(parsed.frames[2].width).toBe(2);
+    const composed = composeFrames(bytes);
+    expect(Array.from(composed[2].rgba)).toEqual(Array.from(blueThenRed));
+  });
 });
 
 describe("transparent palette slot", () => {

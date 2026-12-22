@@ -60,6 +60,11 @@ function hasTransparentPixels(rgba: FrameSource, threshold: number): boolean {
   return false;
 }
 
+/** Whether displaying a frame leaves its pixels available to a later delta. */
+function preservesCanvas(disposal: DisposalMethod): boolean {
+  return disposal === Disposal.Unspecified || disposal === Disposal.None;
+}
+
 /** Smallest rectangle covering every pixel that differs, or `null` if none do. */
 function changedRect(
   previous: Uint8ClampedArray,
@@ -178,6 +183,8 @@ export class GifEncoder {
   private headerPalette: Uint8Array | null = null;
   private headerTableSize = 0;
   private previous: Uint8ClampedArray | null = null;
+  // `previous` is a usable delta base only when its frame was left on screen.
+  private previousCanBeBase = false;
   private started = false;
   private finished = false;
   private count = 0;
@@ -245,7 +252,12 @@ export class GifEncoder {
       // Every frame is a full repaint, cleared afterwards, so holes stay holes.
       disposal = frame.disposal ?? Disposal.RestoreBackground;
       needsTransparentIndex = hasTransparentPixels(data, this.alphaThreshold);
-    } else if (this.optimize && this.previous) {
+    } else if (
+      this.optimize &&
+      this.previous &&
+      this.previousCanBeBase &&
+      preservesCanvas(disposal)
+    ) {
       const rect = changedRect(this.previous, data, this.width, this.height);
       if (!rect) {
         this.writeUnchangedFrame(delay, disposal);
@@ -329,6 +341,7 @@ export class GifEncoder {
     if (!this.transparent && this.optimize) {
       if (!this.previous) this.previous = new Uint8ClampedArray(expected);
       this.previous.set(data);
+      this.previousCanBeBase = preservesCanvas(disposal);
     }
     this.count++;
   }

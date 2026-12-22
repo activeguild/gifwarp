@@ -129,6 +129,13 @@ export function parseGif(
   let transparentIndex = -1;
   let userInput = false;
   let hasPendingControl = false;
+  const clearPendingControl = (): void => {
+    delay = 0;
+    disposal = 0;
+    transparentIndex = -1;
+    userInput = false;
+    hasPendingControl = false;
+  };
   let truncated = true;
   let totalPixels = 0;
 
@@ -183,6 +190,9 @@ export function parseGif(
       } else if (label === PLAIN_TEXT) {
         need(bytes, cursor, 1 + bytes[cursor], "plain text extension");
         cursor = skipSubBlocks(bytes, cursor + 1 + bytes[cursor]);
+        // A Plain Text Extension is a Graphic Rendering Block, so a preceding
+        // Graphics Control Extension applies here rather than to a later image.
+        clearPendingControl();
       } else {
         cursor = skipSubBlocks(bytes, cursor);
       }
@@ -284,11 +294,7 @@ export function parseGif(
       truncated: !terminated,
     });
 
-    delay = 0;
-    disposal = 0;
-    transparentIndex = -1;
-    userInput = false;
-    hasPendingControl = false;
+    clearPendingControl();
     offset = cursor;
   }
 
