@@ -12,6 +12,7 @@ import {
   decodeFrameIterator,
   decodeFrames,
   decodeGif,
+  encodeGif,
   parseGif,
   readGifInfo,
 } from "../src/index.js";
@@ -609,6 +610,40 @@ describe("structure validation", () => {
     expect(Array.from(frame.pixels.subarray(0, 32))).toEqual(Array.from(indices.subarray(0, 32)));
 
     expect(() => parseGif(cut, { allowTruncated: false })).toThrow(/Truncated image data/);
+  });
+
+  it("leaves the missing part of a cut-off frame at index 0 when buffers are reused", () => {
+    for (const noisy of [false, true]) {
+      // The two contents take the two LZW paths.
+      const size = 32;
+      const random = makeRandom(3);
+      const data = [0, 1].map((phase) => {
+        const rgba = new Uint8ClampedArray(size * size * 4).fill(255);
+        for (let i = 0; i < size * size; i++) {
+          rgba[i * 4] = noisy ? random() * 256 : ((i + phase) >> 3) & 0xff;
+        }
+        return { data: rgba };
+      });
+      const bytes = encodeGif({ width: size, height: size, optimize: false, frames: data });
+      const { dataLength } = parseGif(bytes).frames[1];
+      const cut = bytes.subarray(0, bytes.length - (dataLength >> 1));
+
+      const eager = decodeFrames(cut);
+      expect(eager[1].pixels[size * size - 1]).toBe(0);
+      const reused = [];
+      for (const frame of decodeFrameIterator(cut, { reuseBuffers: true })) {
+        reused.push(frame.pixels.slice());
+      }
+      expect(reused).toEqual(eager.map((frame) => frame.pixels));
+    }
+  });
+
+  it("reads comments that are not UTF-8 one byte per character", () => {
+    const bytes = sample();
+    const comment = [0x21, 0xfe, 2, 0x63, 0xe9, 0];
+    const at = bytes.length - 1;
+    const withComment = Uint8Array.from([...bytes.subarray(0, at), ...comment, 0x3b]);
+    expect(parseGif(withComment).comments).toEqual(["cé"]);
   });
 
   it("reports a well-formed file as not truncated", () => {

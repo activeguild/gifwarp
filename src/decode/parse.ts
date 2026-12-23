@@ -40,16 +40,33 @@ function skipSubBlocks(bytes: Uint8Array, offset: number): number {
   throw new GifError("Unterminated sub-block chain", offset);
 }
 
-function readSubBlockText(bytes: Uint8Array, offset: number): [string, number] {
-  let text = "";
-  while (offset < bytes.length) {
-    const size = bytes[offset];
-    if (size === 0) return [text, offset + 1];
-    const end = offset + 1 + size;
-    for (let i = offset + 1; i < end; i++) text += String.fromCharCode(bytes[i]);
-    offset = end;
+/**
+ * Decodes comment bytes. The specification asks for ASCII, so anything else is
+ * a guess: UTF-8 when the bytes are valid UTF-8, else one character per byte.
+ */
+function decodeText(bytes: Uint8Array): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    let text = "";
+    for (let i = 0; i < bytes.length; i++) text += String.fromCharCode(bytes[i]);
+    return text;
   }
-  throw new GifError("Unterminated sub-block chain", offset);
+}
+
+function readSubBlockText(bytes: Uint8Array, offset: number): [string, number] {
+  // Joined before decoding: a character may straddle two sub-blocks.
+  const next = skipSubBlocks(bytes, offset);
+  const joined = new Uint8Array(next - offset);
+  let length = 0;
+  while (offset < next) {
+    const size = bytes[offset];
+    if (size === 0) break;
+    joined.set(bytes.subarray(offset + 1, offset + 1 + size), length);
+    length += size;
+    offset += size + 1;
+  }
+  return [decodeText(joined.subarray(0, length)), next];
 }
 
 /**

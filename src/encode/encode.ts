@@ -11,13 +11,21 @@ import type {
 } from "../types.js";
 import { remap } from "./dither.js";
 import { lzwEncode } from "./lzw.js";
-import { PaletteMapper, quantize } from "./quantize.js";
+import { PaletteMapper, exactPalette, quantize } from "./quantize.js";
+
+/** Largest value a GIF's 16-bit fields can hold. */
+const MAX_SHORT = 0xffff;
 
 interface Rect {
   left: number;
   top: number;
   width: number;
   height: number;
+}
+
+/** A whole number of colors from 2 to 256; 256 when unset or not a number. */
+function clampColors(maxColors: number | undefined): number {
+  return Math.max(2, Math.min(256, Math.trunc(maxColors ?? 256) || 256));
 }
 
 /** Rounds a color count up to a legal GIF color table size (2, 4, ... 256). */
@@ -118,33 +126,41 @@ function changedRect(
  * Copies the changed rectangle out of the frame, zeroing the alpha of pixels
  * that did not change so they encode as transparent and let the previous frame
  * show through.
+ *
+ * Alpha comes out as exactly 0 or 255, whatever `alphaThreshold` is, so that a
+ * skipped pixel can always be told from an opaque one. `hasSkips` is false when
+ * no pixel needs the transparent index at all.
  */
 function cropWithSkips(
   previous: Uint8ClampedArray,
   current: FrameSource,
   width: number,
   rect: Rect,
-): Uint8ClampedArray {
+  alphaThreshold: number,
+): { rgba: Uint8ClampedArray; hasSkips: boolean } {
   const out = new Uint8ClampedArray(rect.width * rect.height * 4);
   let o = 0;
+  let hasSkips = false;
   for (let y = 0; y < rect.height; y++) {
     let p = ((rect.top + y) * width + rect.left) * 4;
     for (let x = 0; x < rect.width; x++, p += 4, o += 4) {
       if (
-        previous[p] === current[p] &&
-        previous[p + 1] === current[p + 1] &&
-        previous[p + 2] === current[p + 2] &&
-        previous[p + 3] === current[p + 3]
+        current[p + 3] < alphaThreshold ||
+        (previous[p] === current[p] &&
+          previous[p + 1] === current[p + 1] &&
+          previous[p + 2] === current[p + 2] &&
+          previous[p + 3] === current[p + 3])
       ) {
+        hasSkips = true;
         continue; // Leaves RGBA at 0, which the remapper reads as transparent.
       }
       out[o] = current[p];
       out[o + 1] = current[p + 1];
       out[o + 2] = current[p + 2];
-      out[o + 3] = current[p + 3];
+      out[o + 3] = 255;
     }
   }
-  return out;
+  return { rgba: out, hasSkips };
 }
 
 /**
@@ -190,16 +206,18 @@ export class GifEncoder {
   private count = 0;
 
   constructor(options: EncodeOptions) {
-    if (!(options.width > 0) || !(options.height > 0)) {
+    if (!(options.width >= 1) || !(options.height >= 1)) {
       throw new GifError("Encoder needs a positive width and height");
     }
-    if (options.width > 65535 || options.height > 65535) {
+    if (options.width > MAX_SHORT || options.height > MAX_SHORT) {
       throw new GifError("GIF dimensions are limited to 65535 pixels");
     }
     this.width = options.width | 0;
     this.height = options.height | 0;
-    this.loop = options.loop ?? 0;
-    this.maxColors = Math.max(2, Math.min(256, options.maxColors ?? 256));
+    // Both are 16-bit fields: saturate rather than wrap around, which would
+    // turn a large loop count into "forever" and a long delay into none.
+    this.loop = Math.min(MAX_SHORT, options.loop ?? 0);
+    this.maxColors = clampColors(options.maxColors);
     this.dither = options.dither ?? false;
     this.ditherStrength = Math.max(0, Math.min(1, options.ditherStrength ?? 1));
     this.paletteMode = options.palette ?? "local";
@@ -246,6 +264,7 @@ export class GifEncoder {
     let region: Rect = { left: 0, top: 0, width: this.width, height: this.height };
     let source: FrameSource = data;
     let needsTransparentIndex = false;
+    let alphaThreshold = this.alphaThreshold;
     let disposal = frame.disposal ?? this.disposal;
 
     if (this.transparent) {
@@ -265,8 +284,11 @@ export class GifEncoder {
         return;
       }
       region = rect;
-      source = cropWithSkips(this.previous, data, this.width, rect);
-      needsTransparentIndex = true;
+      const cropped = cropWithSkips(this.previous, data, this.width, rect, alphaThreshold);
+      source = cropped.rgba;
+      // With every pixel repainted, the slot is worth more as a color.
+      needsTransparentIndex = cropped.hasSkips;
+      alphaThreshold = 1; // Cropped alpha is 0 or 255.
     }
 
     const reserved = needsTransparentIndex ? 1 : 0;
@@ -282,7 +304,7 @@ export class GifEncoder {
       mapper = this.globalMapper;
       isGlobal = true;
     } else {
-      palette = quantize(source, this.maxColors - reserved, this.alphaThreshold);
+      palette = quantize(source, this.maxColors - reserved, alphaThreshold);
       if (this.paletteMode === "global") {
         this.globalPalette = palette;
         this.globalMapper = new PaletteMapper(palette);
@@ -317,7 +339,7 @@ export class GifEncoder {
       this.dither,
       this.ditherStrength,
       transparentIndex,
-      this.alphaThreshold,
+      alphaThreshold,
     );
 
     // The global table has to be committed to the header before any frame is
@@ -389,9 +411,7 @@ export class GifEncoder {
     if (this.comment) {
       writer.byte(0x21);
       writer.byte(0xfe);
-      const bytes = new Uint8Array(this.comment.length);
-      for (let i = 0; i < this.comment.length; i++) bytes[i] = this.comment.charCodeAt(i) & 0xff;
-      writer.subBlocks(bytes);
+      writer.subBlocks(new TextEncoder().encode(this.comment));
     }
   }
 
@@ -412,7 +432,7 @@ export class GifEncoder {
     writer.byte(0xf9);
     writer.byte(4);
     writer.byte(((disposal & 0x07) << 2) | (transparentIndex >= 0 ? 1 : 0));
-    writer.short(Math.max(0, Math.round(delay / 10)));
+    writer.short(Math.max(0, Math.min(MAX_SHORT, Math.round(delay / 10))));
     writer.byte(transparentIndex >= 0 ? transparentIndex : 0);
     writer.byte(0);
   }
@@ -453,12 +473,22 @@ export class GifEncoder {
 /**
  * Builds one palette that suits every frame, by quantizing a strided sample of
  * all of them together rather than trusting the first frame to be typical.
+ *
+ * Every pixel is looked at first in case all the colors fit, since a sample can
+ * miss a rare color that there was room for.
  */
 function buildGlobalPalette(
   frames: readonly EncodeFrame[],
   maxColors: number,
   alphaThreshold: number,
 ): Uint8Array {
+  const exact = exactPalette(
+    frames.map((frame) => frame.data),
+    maxColors,
+    alphaThreshold,
+  );
+  if (exact) return exact;
+
   const budget = 1 << 20; // Sample at most ~1M pixels across the animation.
   let total = 0;
   for (const frame of frames) total += frame.data.length >> 2;
@@ -509,8 +539,7 @@ export function encodeGif(input: EncodeInput): Uint8Array {
   let fixedPalette = options.fixedPalette ?? null;
   if (!fixedPalette && options.palette === "global") {
     // Leave one slot free: optimized and transparent frames both need one.
-    const maxColors = Math.max(2, Math.min(256, options.maxColors ?? 256));
-    fixedPalette = buildGlobalPalette(frames, maxColors - 1, alphaThreshold);
+    fixedPalette = buildGlobalPalette(frames, clampColors(options.maxColors) - 1, alphaThreshold);
   }
 
   const encoder = new GifEncoder({

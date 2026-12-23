@@ -187,7 +187,10 @@ export type DitherMode = false | "floyd-steinberg" | "atkinson" | "ordered";
 export interface EncodeFrame {
   /** `width * height * 4` RGBA bytes for the whole logical screen. */
   data: FrameSource;
-  /** Frame duration in milliseconds. Rounded to the GIF's 10ms resolution. */
+  /**
+   * Frame duration in milliseconds. Rounded to the GIF's 10ms resolution, and
+   * capped at the 655,350 ms the format can hold.
+   */
   delay?: number;
   /** Override the encoder-wide disposal method for this frame. */
   disposal?: DisposalMethod;
@@ -206,7 +209,7 @@ export interface EncodeOptions {
   height: number;
   /**
    * How many extra times the animation repeats. `0` (the default) loops
-   * forever; a negative value writes no loop block at all.
+   * forever; a negative value writes no loop block at all. Capped at 65,535.
    */
   loop?: number;
   /** Maximum palette size, 2 to 256. Defaults to 256. */
@@ -244,7 +247,7 @@ export interface EncodeOptions {
   transparent?: boolean;
   /** Default disposal method for frames. Defaults to {@link Disposal.None}. */
   disposal?: DisposalMethod;
-  /** Written into a comment extension block. */
+  /** Written into a comment extension block, as UTF-8. */
   comment?: string;
 }
 
