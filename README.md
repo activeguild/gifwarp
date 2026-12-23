@@ -89,7 +89,7 @@ const gif = encoder.finish();
 | `palette` | `"local"` | `"global"` quantizes once for the whole animation: smaller files, roughly 2x faster, slightly worse color. |
 | `dither` | `false` | `"floyd-steinberg"`, `"atkinson"` or `"ordered"`. Trades banding for noise; costs size. |
 | `optimize` | `true` | Crop frames to what changed. Ignored when the animation uses transparency. |
-| `loop` | `0` | `0` loops forever, `-1` writes no loop block. |
+| `loop` | `0` | `0` loops forever, `-1` writes no loop block. At most 65,535. |
 | `fixedPalette` | — | Supply your own palette (packed RGB, 1–256 colors) and skip quantization entirely. |
 | `transparent` | auto | Whether the animation carries real transparency. See below. |
 
@@ -132,23 +132,25 @@ On deliberately incompressible input (400x300 noise, 2.4 MB) the LZW bit loop do
 
 | | time | PSNR | output |
 | --- | --- | --- | --- |
-| gifenc, quantizing every frame | 4290 ms | 29.58 dB | 119 KB |
-| gifenc, one palette reused | 565 ms | 24.28 dB | 112 KB |
-| gifwarp `encodeGif` | 169 ms | **29.12 dB** | 126 KB |
-| gifwarp `encodeGif({ palette: "global" })` | 91 ms | **28.11 dB** | 119 KB |
+| gifenc, quantizing every frame | 4739 ms | 29.58 dB | 119 KB |
+| gifenc, one palette reused | 694 ms | 24.28 dB | 112 KB |
+| gifwarp `encodeGif` | 131 ms | **29.14 dB** | 127 KB |
+| gifwarp `encodeGif({ palette: "global" })` | 69 ms | **28.11 dB** | 119 KB |
 
-Read honestly: against gifenc's per-frame quantizer gifwarp is **25x faster for 0.46 dB less quality and 6% more bytes**. Against the palette-reuse pattern gifenc's own README recommends, gifwarp is 6x faster *and* 3.8 dB better. If you want the last half a decibel and do not care what it costs, gifenc's quantizer is still the better one.
+Read honestly: against gifenc's per-frame quantizer gifwarp is **36x faster for 0.44 dB less quality and 7% more bytes**. Against the palette-reuse pattern gifenc's own README recommends, gifwarp with a global palette is 10x faster *and* 3.8 dB better. If you want the last half a decibel and do not care what it costs, gifenc's quantizer is still the better one.
 
-Dithering trades measured error for perceptual smoothness — `dither: "floyd-steinberg"` here scores 26.67 dB and 299 KB. Use it for banding on gradients, not to chase this number.
+Dithering trades measured error for perceptual smoothness — `dither: "floyd-steinberg"` here scores 26.70 dB and 299 KB. Use it for banding on gradients, not to chase this number.
 
 An image whose colors already fit in the palette is encoded exactly — no quantization error, byte-for-byte the same pixels on the way back out.
 
 ### When not to use this
 
-If you are decoding in a browser that has `ImageDecoder` (Chrome, Edge, Safari 17+), the platform decodes GIF frames natively and no JavaScript decoder will beat it:
+If you are decoding in a browser that has `ImageDecoder` (Chrome and Edge 94+, Firefox 133+, Safari 27.3+; secure contexts only), the platform decodes GIF frames natively and no JavaScript decoder will beat it:
 
 ```ts
-const decoder = ImageDecoder.isTypeSupported("image/gif")
+const native =
+  typeof ImageDecoder !== "undefined" && (await ImageDecoder.isTypeSupported("image/gif"));
+const decoder = native
   ? nativeDecoder(bytes)
   : gifwarpDecoder(bytes);
 ```

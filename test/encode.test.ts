@@ -417,9 +417,11 @@ describe("transparent palette slot", () => {
   it("keeps changed pixels visible when a 256-color global palette later needs a transparent slot", () => {
     // 256 well separated colors quantize to a full 256-entry palette.
     const first = imageUsing(fullPalette(), false);
-    // Every pixel changes, so the second frame is an optimized patch that
+    // All pixels but one change, so the second frame is an optimized patch that
     // needs the transparent slot while still using every palette color.
     const second = shift(first, width, height, 1);
+    const kept = (5 * width + 5) * 4;
+    second.set(first.subarray(kept, kept + 4), kept);
     const encoder = new GifEncoder({ width, height, palette: "global" });
     encoder.addFrame(first);
     encoder.addFrame(second);
@@ -441,7 +443,7 @@ describe("transparent palette slot", () => {
         expect(frames[1].pixels[i], `pixel ${i}`).not.toBe(255);
       }
     }
-    expect(changed).toBe(width * height);
+    expect(changed).toBe(width * height - 1);
     const composed = composeFrames(bytes);
     expect(Array.from(composed[0].rgba)).toEqual(Array.from(first));
   });
@@ -465,5 +467,76 @@ describe("transparent palette slot", () => {
       expect(() => new GifEncoder({ width: 4, height: 4 }).addFrame(rgba, { palette: bad }))
         .toThrow(GifError);
     }
+  });
+});
+
+describe("encoder edge cases", () => {
+  function solid(width: number, height: number, color: number[]): Uint8ClampedArray {
+    const rgba = new Uint8ClampedArray(width * height * 4);
+    for (let i = 0; i < width * height; i++) rgba.set(color, i * 4);
+    return rgba;
+  }
+
+  it("lets unchanged pixels show through when alphaThreshold is 0", () => {
+    const first = solid(4, 4, [200, 10, 10, 255]);
+    const second = first.slice();
+    second.set([0, 255, 0, 255], 0);
+    second.set([0, 0, 255, 255], 15 * 4);
+    const frames = [{ data: first }, { data: second }];
+    const composed = composeFrames(encodeGif({ width: 4, height: 4, alphaThreshold: 0, frames }));
+    expect(composed[1].rgba).toEqual(second);
+  });
+
+  it("keeps all 256 colors when a frame repaints every pixel", () => {
+    const frame = (phase: number) => {
+      const rgba = solid(16, 16, [0, 0, 0, 255]);
+      for (let i = 0; i < 256; i++) {
+        rgba[i * 4] = (i + phase) & 0xff;
+        rgba[i * 4 + 1] = phase;
+      }
+      return rgba;
+    };
+    const second = frame(9);
+    const bytes = encodeGif({ width: 16, height: 16, frames: [{ data: frame(0) }, { data: second }] });
+    expect(composeFrames(bytes)[1].rgba).toEqual(second);
+  });
+
+  it("finds rare colors for a global palette on images too large to sample fully", () => {
+    const rgba = solid(1200, 1000, [0, 0, 0, 255]);
+    rgba.set([255, 0, 0, 255], 1201 * 4);
+    const bytes = encodeGif({ width: 1200, height: 1000, palette: "global", frames: [{ data: rgba }] });
+    const composed = composeFrames(bytes)[0].rgba;
+    expect(Array.from(composed.subarray(1201 * 4, 1202 * 4))).toEqual([255, 0, 0, 255]);
+  });
+
+  it("saturates delays and loop counts instead of wrapping them", () => {
+    const data = solid(2, 2, [1, 2, 3, 255]);
+    for (const value of [655_360, 1_000_000, Infinity]) {
+      const info = readGifInfo(
+        encodeGif({ width: 2, height: 2, loop: value, frames: [{ data, delay: value }] }),
+      );
+      expect(info.duration).toBe(655_350);
+      expect(info.loopCount).toBe(65_535);
+    }
+  });
+
+  it("round-trips a non-ASCII comment, even across sub-blocks", () => {
+    const data = solid(2, 2, [1, 2, 3, 255]);
+    for (const comment of ["日本語 é", "a" + "あ".repeat(200)]) {
+      const bytes = encodeGif({ width: 2, height: 2, comment, frames: [{ data }] });
+      expect(parseGif(bytes).comments).toEqual([comment]);
+    }
+  });
+
+  it("treats a fractional maxColors as the whole number below it", () => {
+    const { rgba } = flatFrame(64, 64, 200);
+    const frames = [{ data: rgba }];
+    expect(encodeGif({ width: 64, height: 64, maxColors: 100.5, frames })).toEqual(
+      encodeGif({ width: 64, height: 64, maxColors: 100, frames }),
+    );
+  });
+
+  it("refuses a size that would round down to nothing", () => {
+    expect(() => new GifEncoder({ width: 0.5, height: 2 })).toThrow(GifError);
   });
 });

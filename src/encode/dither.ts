@@ -90,6 +90,11 @@ export function remap(
   }
 
   const kernel = mode === "atkinson" ? ATKINSON : FLOYD_STEINBERG;
+  // Flat copies of the kernel: destructuring a tuple per tap per pixel is slow.
+  const taps = kernel.length;
+  const tapX = Int32Array.from(kernel, (tap) => tap[0]);
+  const tapY = Int32Array.from(kernel, (tap) => tap[1]);
+  const tapWeight = Float64Array.from(kernel, (tap) => tap[2]);
   const stride = width * 3;
   // Three rolling rows is enough for the deepest kernel (Atkinson reaches +2).
   let row0 = new Float32Array(stride);
@@ -117,10 +122,11 @@ export function remap(
       const errorB = (b - mapper.blue(index)) * strength;
       if (errorR === 0 && errorG === 0 && errorB === 0) continue;
 
-      for (let k = 0; k < kernel.length; k++) {
-        const [dx, dy, weight] = kernel[k];
-        const tx = x + dx;
+      for (let k = 0; k < taps; k++) {
+        const tx = x + tapX[k];
         if (tx < 0 || tx >= width) continue;
+        const dy = tapY[k];
+        const weight = tapWeight[k];
         const target = dy === 0 ? row0 : dy === 1 ? row1 : row2;
         const o = tx * 3;
         target[o] += errorR * weight;

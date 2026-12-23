@@ -17,6 +17,20 @@
 - Encoder: with a full 256-color palette and transparency, opaque pixels are no longer mapped onto
   the transparent index 255. `PaletteMapper` takes an optional `excludedIndex`. Palettes passed as
   `fixedPalette` or per-frame `palette` must hold 1–256 whole RGB triplets.
+- Encoder: 1.3–1.8x faster on images with more colors than the palette holds. Palette lookup only
+  searches entries that can win, and median cut sorts with a counting sort. Neither changes output.
+- Encoder: `alphaThreshold: 0` no longer paints unchanged pixels black in optimized frames.
+- Encoder: a frame that repaints every pixel of its rectangle keeps the palette slot it used to
+  reserve for transparency, so animations of exactly 256 colors stay lossless.
+- Encoder: `palette: "global"` in `encodeGif` keeps every color when they all fit, instead of missing
+  rare ones on animations of more than about a million pixels.
+- Encoder: delays over 655,350 ms and loop counts over 65,535 saturate instead of wrapping around,
+  a fractional `maxColors` is truncated, and a width or height below 1 is rejected.
+- Comments are written as UTF-8 and read as UTF-8, falling back to one character per byte.
+- Decoder: with `reuseBuffers`, and in `composeFrames`, the missing part of a cut-off frame is index 0
+  as documented rather than left over from an earlier frame.
+- Types: CommonJS consumers under `moduleResolution: node16` / `nodenext` now resolve to the CommonJS
+  declarations instead of failing with TS1479.
 
 ## 0.1.0
 

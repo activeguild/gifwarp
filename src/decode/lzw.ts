@@ -6,22 +6,6 @@ const prefix = new Uint16Array(MAX_CODES);
 const suffix = new Uint8Array(MAX_CODES);
 const pixelStack = new Uint8Array(MAX_CODES + 1);
 
-/**
- * Decompresses one frame's LZW stream into palette indices.
- *
- * Everything here is a typed array and the bit accumulator is refilled by an
- * inner loop instead of restarting the outer one per byte, which is what makes
- * this several times faster than the usual `new Array(n)` implementations.
- *
- * A truncated or corrupt stream stops decoding early and leaves the rest of
- * `out` zeroed rather than throwing — partial frames are common in the wild.
- *
- * @param minCodeSize Initial code width in bits, from the image block.
- * @param data The frame's concatenated LZW sub-block payload.
- * @param pixelCount `width * height` of the frame.
- * @param out Optional destination of at least `pixelCount` bytes.
- */
-
 const entryStart = new Int32Array(MAX_CODES);
 const entryLength = new Int32Array(MAX_CODES);
 
@@ -112,9 +96,26 @@ export function lzwDecodeCopy(
     prevStart = start;
     prevLength = length;
   }
+  // A reused buffer still holds the last frame past the point we reached.
+  if (writePos < pixelCount) dst.fill(0, writePos, pixelCount);
   return dst;
 }
 
+/**
+ * Decompresses one frame's LZW stream into palette indices.
+ *
+ * Everything here is a typed array and the bit accumulator is refilled by an
+ * inner loop instead of restarting the outer one per byte, which is what makes
+ * this several times faster than the usual `new Array(n)` implementations.
+ *
+ * A truncated or corrupt stream stops decoding early and leaves the rest of
+ * `out` zeroed rather than throwing — partial frames are common in the wild.
+ *
+ * @param minCodeSize Initial code width in bits, from the image block.
+ * @param data The frame's concatenated LZW sub-block payload.
+ * @param pixelCount `width * height` of the frame.
+ * @param out Optional destination of at least `pixelCount` bytes.
+ */
 export function lzwDecode(
   minCodeSize: number,
   data: Uint8Array,
@@ -210,5 +211,7 @@ export function lzwDecode(
     top = 0;
   }
 
+  // A reused buffer still holds the last frame past the point we reached.
+  if (writePos < pixelCount) dst.fill(0, writePos, pixelCount);
   return dst;
 }

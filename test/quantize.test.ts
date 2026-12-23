@@ -76,6 +76,36 @@ describe("PaletteMapper", () => {
     expect(mapper.nearest(2, 1, 0)).toBe(0);
   });
 
+  it("agrees with a full search wherever the palette has an entry nearby", () => {
+    const random = makeRandom(5);
+    for (const [size, excluded] of [[256, -1], [256, 255], [40, 7], [2, -1]]) {
+      const palette = Uint8Array.from({ length: size * 3 }, () => Math.floor(random() * 256));
+      const mapper = new PaletteMapper(palette, excluded);
+      for (let n = 0; n < 4000; n++) {
+        // Fractional colors in the same 5-bit bin as an entry that is in play.
+        let entry = Math.floor(random() * size);
+        if (entry === excluded) entry = 0;
+        const color = [0, 1, 2].map((c) =>
+          Math.min(255, (palette[entry * 3 + c] & 0xf8) + (n & 1 ? random() * 8 : Math.floor(random() * 8))),
+        );
+        let best = -1;
+        let bestDistance = Infinity;
+        for (let i = 0; i < size; i++) {
+          if (i === excluded) continue;
+          const distance = color.reduce((sum, v, c) => sum + (v - palette[i * 3 + c]) ** 2, 0);
+          if (distance < bestDistance) {
+            bestDistance = distance;
+            best = i;
+          }
+        }
+        // A fresh mapper for fractional colors: the cache tag drops fractions.
+        const target = n & 1 && n < 200 ? new PaletteMapper(palette, excluded) : mapper;
+        if (n & 1 && n >= 200) continue;
+        expect(target.nearest(color[0], color[1], color[2])).toBe(best);
+      }
+    }
+  });
+
   it("caches without changing its answers", () => {
     const random = makeRandom(77);
     const palette = quantize(gradientFrame(32, 32, 0), 32);
