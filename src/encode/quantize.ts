@@ -54,28 +54,54 @@ function measure(bins: Int32Array, counts: Uint32Array, start: number, end: numb
 }
 
 /**
- * Collects the exact colors of an image that has few enough of them to fit in
- * the palette, or gives up as soon as it finds one too many.
+ * Orders `bins[start, end)` by one 5-bit channel. A counting sort: there are
+ * only 32 keys, and it is stable, so equal keys keep their relative order.
+ */
+function sortByChannel(
+  bins: Int32Array,
+  start: number,
+  end: number,
+  shift: number,
+  scratch: Int32Array,
+): void {
+  const next = new Int32Array(SIDE + 1);
+  for (let i = start; i < end; i++) next[((bins[i] >> shift) & (SIDE - 1)) + 1]++;
+  for (let key = 1; key < SIDE; key++) next[key] += next[key - 1];
+  for (let i = start; i < end; i++) {
+    const bin = bins[i];
+    scratch[next[(bin >> shift) & (SIDE - 1)]++] = bin;
+  }
+  bins.set(scratch.subarray(0, end - start), start);
+}
+
+/**
+ * Collects the exact colors of one or more images that together have few enough
+ * of them to fit in the palette, or gives up as soon as it finds one too many.
  *
  * Worth the extra pass: it makes "an image with at most `maxColors` colors
  * encodes losslessly" a guarantee, which the 5-bit histogram below cannot make
  * because distinct colors can share a bin. On a photograph it bails out within
  * the first few hundred pixels.
  */
-function exactPalette(
-  rgba: Uint8Array | Uint8ClampedArray,
+export function exactPalette(
+  images: Iterable<Uint8Array | Uint8ClampedArray>,
   maxColors: number,
   alphaThreshold: number,
 ): Uint8Array | null {
   const seen = new Map<number, number>();
-  const pixelCount = (rgba.length / 4) | 0;
 
-  for (let i = 0, p = 0; i < pixelCount; i++, p += 4) {
-    if (rgba[p + 3] < alphaThreshold) continue;
-    const key = (rgba[p] << 16) | (rgba[p + 1] << 8) | rgba[p + 2];
-    if (seen.has(key)) continue;
-    if (seen.size === maxColors) return null;
-    seen.set(key, seen.size);
+  for (const rgba of images) {
+    const pixelCount = (rgba.length / 4) | 0;
+    let last = -1; // Flat images are mostly runs, which need no lookup.
+    for (let i = 0, p = 0; i < pixelCount; i++, p += 4) {
+      if (rgba[p + 3] < alphaThreshold) continue;
+      const key = (rgba[p] << 16) | (rgba[p + 1] << 8) | rgba[p + 2];
+      if (key === last) continue;
+      last = key;
+      if (seen.has(key)) continue;
+      if (seen.size === maxColors) return null;
+      seen.set(key, seen.size);
+    }
   }
   if (seen.size === 0) return null;
 
@@ -104,8 +130,10 @@ export function quantize(
   maxColors: number,
   alphaThreshold = 128,
 ): Uint8Array {
-  const target = Math.max(1, Math.min(256, maxColors));
-  const exact = exactPalette(rgba, target, alphaThreshold);
+  // Truncated, because a fractional target would never equal a color count and
+  // so would never stop the exact pass below.
+  const target = Math.max(1, Math.min(256, Math.trunc(maxColors) || 1));
+  const exact = exactPalette([rgba], target, alphaThreshold);
   if (exact) return exact;
 
   const [counts, sums] = histograms();
@@ -131,6 +159,7 @@ export function quantize(
   const bins = new Int32Array(used);
   for (let bin = 0, i = 0; bin < BINS; bin++) if (counts[bin] !== 0) bins[i++] = bin;
 
+  const sorted = new Int32Array(used);
   const boxes: Box[] = [measure(bins, counts, 0, used)];
 
   while (boxes.length < target) {
@@ -157,9 +186,7 @@ export function quantize(
     const bRange = box.bMax - box.bMin;
     const shift = rRange >= gRange && rRange >= bRange ? BITS * 2 : gRange >= bRange ? BITS : 0;
 
-    const slice = Array.from(bins.subarray(box.start, box.end));
-    slice.sort((a, b) => ((a >> shift) & (SIDE - 1)) - ((b >> shift) & (SIDE - 1)));
-    bins.set(slice, box.start);
+    sortByChannel(bins, box.start, box.end, shift, sorted);
 
     // Cut where half the box's pixels lie, not half its colors.
     const half = box.count / 2;
@@ -210,6 +237,10 @@ export function quantize(
  * Everywhere else the bin's answer is reused as-is, because no exact palette
  * color is at stake and the error is smaller than the bin.
  *
+ * Bins that do hold a palette entry are where most of an image's pixels land,
+ * so each of them also keeps the short list of entries that can be nearest to
+ * any color inside it, and only those are searched.
+ *
  * An `excludedIndex` takes one entry out of the search, so that a slot
  * reserved for transparency is never handed out to an opaque color.
  */
@@ -224,9 +255,12 @@ export class PaletteMapper {
   private readonly cacheTag = new Int32Array(BINS).fill(-1);
   private readonly cacheValue = new Uint8Array(BINS);
   private readonly exactBins = new Uint8Array(BINS);
+  private readonly candidates: (Uint8Array | undefined)[] = new Array(BINS);
   private readonly r: Uint8Array;
   private readonly g: Uint8Array;
   private readonly b: Uint8Array;
+  /** Every index that may be handed out, in order. */
+  private readonly all: Uint8Array;
 
   constructor(palette: Uint8Array, excludedIndex = -1) {
     this.palette = palette;
@@ -235,6 +269,9 @@ export class PaletteMapper {
     if (this.excludedIndex >= 0 && this.size < 2) {
       throw new RangeError("A palette with one entry has nothing left once that entry is excluded");
     }
+    this.all = Uint8Array.from({ length: this.size }, (_, i) => i).filter(
+      (i) => i !== this.excludedIndex,
+    );
     this.r = new Uint8Array(this.size);
     this.g = new Uint8Array(this.size);
     this.b = new Uint8Array(this.size);
@@ -257,11 +294,14 @@ export class PaletteMapper {
     if (stored === tag) return this.cacheValue[slot];
     if (stored !== -1 && this.exactBins[slot] === 0) return this.cacheValue[slot];
 
-    const excluded = this.excludedIndex;
-    let best = excluded === 0 ? 1 : 0;
+    let list = this.all;
+    if (this.exactBins[slot] !== 0) {
+      list = this.candidates[slot] ??= this.candidatesFor(slot);
+    }
+    let best = list[0];
     let bestDistance = Infinity;
-    for (let i = 0; i < this.size; i++) {
-      if (i === excluded) continue;
+    for (let k = 0; k < list.length; k++) {
+      const i = list[k];
       const dr = r - this.r[i];
       const dg = g - this.g[i];
       const db = b - this.b[i];
@@ -275,6 +315,38 @@ export class PaletteMapper {
     this.cacheTag[slot] = tag;
     this.cacheValue[slot] = best;
     return best;
+  }
+
+  /**
+   * Every entry that could be the nearest one to some color in a bin, in index
+   * order so that ties resolve exactly as they would over the whole palette.
+   *
+   * An entry is ruled out when even its closest approach to the bin is farther
+   * than some other entry's worst case. The bin is taken as the closed cube
+   * [low, low + 8], since dithering asks about fractional colors.
+   */
+  private candidatesFor(slot: number): Uint8Array {
+    const width = 1 << (8 - BITS);
+    const lowR = ((slot >> (BITS * 2)) & (SIDE - 1)) * width;
+    const lowG = ((slot >> BITS) & (SIDE - 1)) * width;
+    const lowB = (slot & (SIDE - 1)) * width;
+
+    const closest = new Float64Array(this.all.length);
+    let bound = Infinity;
+    for (let k = 0; k < this.all.length; k++) {
+      const i = this.all[k];
+      let near = 0;
+      let far = 0;
+      for (const offset of [this.r[i] - lowR, this.g[i] - lowG, this.b[i] - lowB]) {
+        const outside = offset < 0 ? -offset : offset > width ? offset - width : 0;
+        const across = Math.max(Math.abs(offset), Math.abs(offset - width));
+        near += outside * outside;
+        far += across * across;
+      }
+      closest[k] = near;
+      if (far < bound) bound = far;
+    }
+    return this.all.filter((_, k) => closest[k] <= bound);
   }
 
   /** Red channel of a palette entry. */
