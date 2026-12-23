@@ -1,6 +1,6 @@
 {
   "name": "gifwarp",
-  "version": "0.1.2",
+  "version": "0.5.0",
   "description": "The fastest zero-dependency GIF encoder and decoder for JavaScript. Typed-array fast paths, lazy frame decoding, and full canvas composition.",
   "keywords": [
     "gif",
@@ -29,14 +29,9 @@
   "sideEffects": false,
   "exports": {
     ".": {
-      "import": {
-        "types": "./dist/index.d.ts",
-        "default": "./dist/index.js"
-      },
-      "require": {
-        "types": "./dist/index.d.cts",
-        "default": "./dist/index.cjs"
-      }
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
     },
     "./package.json": "./package.json"
   },
@@ -68,16 +63,10 @@
     "omggif": "^1.0.10",
     "tsup": "^8.3.5",
     "typescript": "^5.7.2",
-    "vite": "^6.4.6",
-    "vitest": "^4.1.12"
+    "vitest": "^2.1.8"
   },
   "publishConfig": {
     "access": "public",
     "provenance": true
-  },
-  "overrides": {
-    "tsup": {
-      "esbuild": "^0.28.2"
-    }
   }
 }
